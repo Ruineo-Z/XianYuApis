@@ -2,7 +2,7 @@
 Description: 
 Date: 2026-04-04 15:32:48
 LastEditTime: 2026-04-06 19:10:56
-FilePath: \XianYuApis\XianyuApis.py
+FilePath: XianYuApis/XianyuApis.py
 '''
 import json
 import os
@@ -12,7 +12,7 @@ from typing import Optional, List
 import requests
 
 from message.types import Price, DeliverySettings
-from utils.goofish_utils import generate_sign, trans_cookies, generate_device_id
+from utils.goofish_utils import generate_sign, trans_cookies, generate_device_id, load_env_file, get_required_env
 
 
 class XianyuApis:
@@ -482,7 +482,8 @@ class XianyuApis:
 
 
 if __name__ == '__main__':
-    cookies_str = r''
+    load_env_file()
+    cookies_str = get_required_env("XIANYU_COOKIES")
     cookies = trans_cookies(cookies_str)
     xianyu = XianyuApis(cookies, generate_device_id(cookies['unb']))
     # res = xianyu.get_token()

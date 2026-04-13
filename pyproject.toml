@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=69", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "xianyu-apis"
+version = "0.1.0"
+description = "Goofish/Xianyu API wrapper for message automation and item publishing"
+requires-python = ">=3.9"
+dependencies = [
+    "blackboxprotobuf",
+    "loguru",
+    "pydantic>=2",
+    "PyExecJS",
+    "requests",
+    "typing_extensions",
+    "websockets",
+]
+
+[tool.setuptools]
+package-dir = {"" = "."}
+py-modules = ["goofish_apis", "goofish_live"]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["message*", "utils*", "static*"]

@@ -1,5 +1,6 @@
 import base64
 import json
+import os
 import subprocess
 from functools import partial
 
@@ -58,6 +59,38 @@ def generate_sign(t, token, data):
 def decrypt(data):
     res = xianyu_js.call('decrypt', data)
     return res
+
+def load_env_file(env_path=".env"):
+    if not os.path.exists(env_path):
+        return
+
+    with open(env_path, "r", encoding="utf-8") as env_file:
+        for raw_line in env_file:
+            line = raw_line.strip()
+            if not line or line.startswith("#"):
+                continue
+            if line.startswith("export "):
+                line = line[len("export "):].strip()
+            if "=" not in line:
+                continue
+            key, value = line.split("=", 1)
+            key = key.strip()
+            value = value.strip()
+            if not key:
+                continue
+            if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+                value = value[1:-1]
+            if key not in os.environ:
+                os.environ[key] = value
+
+def get_required_env(name: str) -> str:
+    value = os.getenv(name, "").strip()
+    if not value:
+        raise RuntimeError(
+            f"Missing required environment variable: {name}. "
+            "Copy .env.example to .env and set it before running the app."
+        )
+    return value
 
 if __name__ == '__main__':
     # t = 1741667630548

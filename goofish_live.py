@@ -9,7 +9,7 @@ import websockets
 from goofish_apis import XianyuApis
 
 from utils.goofish_utils import generate_mid, generate_uuid, trans_cookies, generate_device_id, decrypt, \
-    get_session_cookies_str
+    get_session_cookies_str, load_env_file, get_required_env
 from message import Message, make_text, make_image
 
 
@@ -324,7 +324,8 @@ class XianyuLive:
 
 
 if __name__ == '__main__':
-    cookies_str = r''
+    load_env_file()
+    cookies_str = get_required_env("XIANYU_COOKIES")
     xianyuLive = XianyuLive(cookies_str)
 
     # 1 获取全部聊天记录

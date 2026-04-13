@@ -59,21 +59,25 @@
 
 - Python 3.9+
 - Node.js 18+（用于执行签名算法 JS）
+- `uv`（用于管理依赖和启动）
 
 ### 安装依赖
 
 ```bash
-pip install -r requirements.txt
+uv sync
 ```
 
 ### 配置 Cookie
 
-登录 [goofish.com](https://www.goofish.com) 后，从浏览器开发者工具中复制完整 Cookie 字符串，填入代码对应位置：
+登录 [goofish.com](https://www.goofish.com) 后，从浏览器开发者工具中复制完整 Cookie 字符串，写入 `.env`：
 
-```python
-# goofish_live.py 底部
-cookies_str = r'your_cookie_string_here'
+```bash
+cp .env.example .env
 ```
+
+然后把 `XIANYU_COOKIES` 填成登录后的完整 Cookie 字符串。
+
+脚本会自动读取项目根目录下的 `.env`。
 
 > Cookie 必须是**登录后的状态**，否则无法获取消息。
 
@@ -81,7 +85,7 @@ cookies_str = r'your_cookie_string_here'
 ### 直接运行
 
 ```bash
-python goofish_live.py
+uv run python goofish_live.py
 ```
 
 ---
@@ -90,15 +94,18 @@ python goofish_live.py
 
 ```
 XianYuApis/
+├── pyproject.toml       # uv/项目元数据
+├── uv.lock              # 锁定的依赖版本
 ├── goofish_live.py      # 主入口：WebSocket 消息监听 & 回复逻辑（在此接入 AI）
 ├── goofish_apis.py      # HTTP API 封装（登录、刷新 Token、商品详情、上传媒体）
 ├── message/
 │   ├── types.py         # 消息类型定义（TextContent / ImageContent / AudioContent）
 ├── utils/
 │   └── goofish_utils.py # 工具函数（sign 签名、Cookie 处理、消息解密）
+├── .env.example         # 环境变量示例
 ├── static/
 │   └── goofish_js_*.js  # 逆向 JS（sign 签名核心算法）
-├── requirements.txt
+├── requirements.txt     # 兼容保留的 pip 依赖清单
 └── Dockerfile
 ```
 
@@ -161,4 +168,3 @@ async def handle_message(self, message, websocket):
 ps: 请加群5，人满或者过期issue|wx提醒
 
 ![06f69d67ff814b84e122bb32d123075b](https://github.com/cv-cat/Spider_XHS/blob/master/author/group5.jpg)
-

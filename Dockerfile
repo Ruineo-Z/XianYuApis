@@ -9,17 +9,16 @@ RUN apt-get update && apt-get install -y curl gnupg \
 
 WORKDIR /app
 
-# 先复制依赖文件，利用 Docker 层缓存
-COPY requirements.txt package*.json* ./
-
-RUN pip install --no-cache-dir -r requirements.txt
-RUN npm install 2>/dev/null || true
+# 安装 uv 并先同步依赖，利用 Docker 层缓存
+RUN pip install --no-cache-dir uv
+COPY pyproject.toml uv.lock .python-version ./
+RUN uv sync --frozen
 
 # 复制项目文件
 COPY . .
 
 # 默认运行主进程（接收消息 + 自动回复）
-CMD ["python", "goofish_live.py"]
+CMD ["uv", "run", "python", "goofish_live.py"]
 
 # --- 构建 & 运行 ---
 # docker build -t xianyuapis .
