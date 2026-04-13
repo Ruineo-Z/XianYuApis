@@ -83,7 +83,7 @@ cp .env.example .env
 
 ### 配置 AI 客服（可选）
 
-如果你想启用“长期记忆 + LangChain 回复”，再补上这几项：
+如果你想启用“长期记忆 + DeepSeek + LangChain 回复”，再补上这几项：
 
 - `SUPABASE_URL`
 - `SUPABASE_SERVICE_ROLE_KEY`
@@ -93,6 +93,8 @@ cp .env.example .env
 - `LLM_TIMEOUT_SECONDS`
 
 `supabase/schema.sql` 里已经给了最小建表 SQL，把它在 Supabase SQL editor 里执行一次即可。
+
+默认示例配置是 DeepSeek 的 OpenAI 兼容接口，`base_url` 填 `https://api.deepseek.com`，`model` 填 `deepseek-chat`。
 
 如果这些变量没配，项目也能启动，只是会退化成无记忆的安全兜底回复。
 

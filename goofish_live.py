@@ -16,6 +16,9 @@ from message import Message, make_text, make_image
 
 
 class XianyuLive:
+    # 40000 是闲鱼同步推送里的“新消息”事件，其它常见值多为已读、撤回、会话变更等。
+    MESSAGE_ADD_OBJECT_TYPE = 40000
+
     def __init__(self, cookies_str):
         self.base_url = 'wss://wss-goofish.dingtalk.com/'
         self.cookies_str = cookies_str
@@ -296,43 +299,158 @@ class XianyuLive:
                 await self.handle_message(message, websocket)
 
     async def handle_message(self, message, websocket):
-        data = None
-        try:
-            data = message["body"]["syncPushPackage"]["data"][0]["data"]
-            data = json.loads(data)
-            # logger.info(f"无需解密 message: {data}")
-        except Exception:
-            if data is None:
-                return
-            try:
-                decrypted_data = decrypt(data)
-            except Exception:
-                return
-            try:
-                payload = json.loads(decrypted_data)
-            except Exception:
-                return
+        sync_events = (
+            message.get("body", {})
+            .get("syncPushPackage", {})
+            .get("data", [])
+        )
+        if isinstance(sync_events, dict):
+            sync_events = [sync_events]
+        if not isinstance(sync_events, list):
+            return
+
+        for sync_event in sync_events:
+            customer_message = self._parse_customer_message_event(sync_event)
+            if customer_message is None:
+                continue
 
             try:
-                send_user_name = payload["1"]["10"]["reminderTitle"]
-                send_user_id = payload["1"]["10"]["senderUserId"]
-                send_message = payload["1"]["10"]["reminderContent"]
-                logger.info(f"user: {send_user_name}, 发送给我的信息 message: {send_message}")
-
-                cid = payload["1"]["2"]
-                cid = cid.split('@')[0]
-                item_id = self._extract_item_id(payload)
-
+                object_type = self._sync_event_object_type(sync_event)
+                data_preview = self._preview_sync_event_data(sync_event)
+                display_name = customer_message["send_user_name"] or customer_message["send_user_id"]
+                logger.info(
+                    f"sync event handled: objectType={object_type}, cid={customer_message['cid']}, "
+                    f"sender={customer_message['send_user_id']}, handled=True, data_preview={data_preview}"
+                )
+                logger.info(
+                    f"user: {display_name}, 发送给我的信息 message: {customer_message['send_message']}"
+                )
                 await self._reply_to_customer(
                     websocket,
-                    cid,
-                    send_user_id,
-                    send_user_name,
-                    send_message,
-                    item_id,
+                    customer_message["cid"],
+                    customer_message["send_user_id"],
+                    customer_message["send_user_name"],
+                    customer_message["send_message"],
+                    customer_message["item_id"],
                 )
             except Exception:
                 logger.exception("处理闲鱼消息失败")
+
+    def _sync_event_object_type(self, sync_event):
+        if not isinstance(sync_event, dict):
+            return None
+
+        try:
+            return int(sync_event.get("objectType"))
+        except (TypeError, ValueError):
+            return None
+
+    def _preview_sync_event_data(self, sync_event, max_length=160):
+        if not isinstance(sync_event, dict):
+            return "None"
+
+        raw_data = sync_event.get("data")
+        if raw_data is None:
+            return "None"
+
+        if isinstance(raw_data, bytes):
+            try:
+                preview = raw_data.decode("utf-8", errors="replace")
+            except Exception:
+                preview = repr(raw_data)
+        elif isinstance(raw_data, (dict, list, tuple)):
+            try:
+                preview = json.dumps(raw_data, ensure_ascii=False)
+            except Exception:
+                preview = str(raw_data)
+        else:
+            preview = str(raw_data)
+
+        preview = preview.replace("\n", " ").strip()
+        if len(preview) > max_length:
+            return preview[:max_length] + "..."
+        return preview
+
+    def _parse_customer_message_event(self, sync_event):
+        if not isinstance(sync_event, dict):
+            return None
+
+        try:
+            object_type = int(sync_event.get("objectType"))
+        except (TypeError, ValueError):
+            return None
+        if object_type != self.MESSAGE_ADD_OBJECT_TYPE:
+            return None
+
+        raw_data = sync_event.get("data")
+        if raw_data is None:
+            return None
+
+        payload = None
+        if isinstance(raw_data, dict):
+            payload = raw_data
+        else:
+            try:
+                payload = json.loads(raw_data)
+            except Exception:
+                try:
+                    payload = json.loads(decrypt(raw_data))
+                except Exception:
+                    return None
+
+        if not isinstance(payload, dict):
+            return None
+
+        message_block = payload.get("1")
+        if not isinstance(message_block, dict):
+            return None
+
+        message_extension = message_block.get("10")
+        if not isinstance(message_extension, dict):
+            return None
+
+        send_user_id = message_extension.get("senderUserId")
+        send_message = message_extension.get("reminderContent")
+        cid = message_block.get("2")
+        if not isinstance(send_user_id, str) or not isinstance(send_message, str) or not isinstance(cid, str):
+            return None
+
+        send_user_name = message_extension.get("reminderTitle")
+        if self._is_system_message(message_extension, send_message):
+            return None
+
+        send_user_id = send_user_id.strip()
+        send_message = send_message.strip()
+        cid = cid.split("@")[0].strip()
+        if not send_user_id or not send_message or not cid:
+            return None
+
+        return {
+            "send_user_name": send_user_name.strip() if isinstance(send_user_name, str) else None,
+            "send_user_id": send_user_id,
+            "send_message": send_message,
+            "cid": cid,
+            "item_id": self._extract_item_id(payload),
+        }
+
+    def _coerce_int(self, value):
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            return None
+
+    def _is_system_message(self, message_extension, send_message):
+        sender_user_type = self._coerce_int(message_extension.get("senderUserType"))
+        if sender_user_type == 2:
+            return True
+
+        normalized_message = (send_message or "").strip()
+        if normalized_message.startswith("[") and normalized_message.endswith("]"):
+            inner_message = normalized_message[1:-1].strip()
+            if any(keyword in inner_message for keyword in ("设置", "系统", "提示", "回复")):
+                return True
+
+        return False
 
     def _extract_item_id(self, payload):
         candidate_paths = [

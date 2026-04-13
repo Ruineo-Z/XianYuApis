@@ -1,7 +1,9 @@
 import asyncio
+import json
 
 import pytest
 
+import goofish_live
 from goofish_live import XianyuLive
 from storage.messages import MessageRecord
 
@@ -96,3 +98,121 @@ def test_reply_is_not_persisted_when_send_fails():
     assert live.message_repository.events == [
         ("user", "这个还能便宜吗？"),
     ]
+
+
+def test_handle_message_skips_non_message_sync_events(monkeypatch):
+    live = make_live()
+    websocket = FakeWebSocket([])
+    decrypt_called = False
+    info_messages = []
+
+    def fake_decrypt(_data):
+        nonlocal decrypt_called
+        decrypt_called = True
+        return "{}"
+
+    monkeypatch.setattr(goofish_live.logger, "info", lambda message: info_messages.append(message))
+    monkeypatch.setattr(goofish_live, "decrypt", fake_decrypt)
+
+    message = {
+        "body": {
+            "syncPushPackage": {
+                "data": [
+                    {
+                        "objectType": 40102,
+                        "data": "ignored",
+                    }
+                ]
+            }
+        }
+    }
+
+    asyncio.run(live.handle_message(message, websocket))
+
+    assert decrypt_called is False
+    assert websocket.events == []
+    assert live.message_repository.events == []
+    assert info_messages == []
+
+
+def test_handle_message_processes_message_sync_event(monkeypatch):
+    live = make_live()
+    websocket_events = []
+    websocket = FakeWebSocket(websocket_events)
+    info_messages = []
+
+    payload = {
+        "1": {
+            "2": "cid-1@goofish",
+            "10": {
+                "reminderTitle": "小王",
+                "senderUserId": "user-1",
+                "reminderContent": "这个还能便宜吗？",
+            },
+        }
+    }
+    monkeypatch.setattr(goofish_live.logger, "info", lambda message: info_messages.append(message))
+    monkeypatch.setattr(goofish_live, "decrypt", lambda _data: json.dumps(payload))
+
+    message = {
+        "body": {
+            "syncPushPackage": {
+                "data": [
+                    {
+                        "objectType": 40000,
+                        "data": "encrypted",
+                    }
+                ]
+            }
+        }
+    }
+
+    asyncio.run(live.handle_message(message, websocket))
+
+    assert websocket_events == ["send"]
+    assert live.message_repository.events == [
+        ("user", "这个还能便宜吗？"),
+        ("assistant", "可以，我帮你看一下。"),
+    ]
+    assert any("handled=True" in message for message in info_messages)
+    assert any("user: 小王" in message for message in info_messages)
+
+
+def test_handle_message_skips_system_reminder_message(monkeypatch):
+    live = make_live()
+    websocket_events = []
+    websocket = FakeWebSocket(websocket_events)
+    info_messages = []
+
+    payload = {
+        "1": {
+            "2": "cid-1@goofish",
+            "10": {
+                "reminderTitle": "x***5",
+                "senderUserId": "2222323614317",
+                "senderUserType": 2,
+                "reminderContent": "[不想宝贝被砍价?设置不砍价回复  ]",
+            },
+        }
+    }
+    monkeypatch.setattr(goofish_live.logger, "info", lambda message: info_messages.append(message))
+    monkeypatch.setattr(goofish_live, "decrypt", lambda _data: json.dumps(payload))
+
+    message = {
+        "body": {
+            "syncPushPackage": {
+                "data": [
+                    {
+                        "objectType": 40000,
+                        "data": "encrypted",
+                    }
+                ]
+            }
+        }
+    }
+
+    asyncio.run(live.handle_message(message, websocket))
+
+    assert websocket_events == []
+    assert live.message_repository.events == []
+    assert info_messages == []
