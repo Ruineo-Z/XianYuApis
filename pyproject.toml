@@ -9,9 +9,14 @@ description = "Goofish/Xianyu API wrapper for message automation and item publis
 requires-python = ">=3.9"
 dependencies = [
     "blackboxprotobuf",
+    "langchain-core",
+    "langchain-openai",
     "loguru",
     "pydantic>=2",
     "PyExecJS",
+    "python-socks[asyncio]",
+    "pytest",
+    "supabase",
     "requests",
     "typing_extensions",
     "websockets",
@@ -19,8 +24,8 @@ dependencies = [
 
 [tool.setuptools]
 package-dir = {"" = "."}
-py-modules = ["goofish_apis", "goofish_live"]
+py-modules = ["agent", "goofish_apis", "goofish_live"]
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["message*", "utils*", "static*"]
+include = ["message*", "storage*", "static*", "utils*"]

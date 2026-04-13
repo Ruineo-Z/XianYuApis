@@ -6,7 +6,9 @@ import time
 
 from loguru import logger
 import websockets
+from agent import ReplyAgent
 from goofish_apis import XianyuApis
+from storage.messages import MessageRepository
 
 from utils.goofish_utils import generate_mid, generate_uuid, trans_cookies, generate_device_id, decrypt, \
     get_session_cookies_str, load_env_file, get_required_env
@@ -22,6 +24,9 @@ class XianyuLive:
         self.device_id = generate_device_id(self.myid)
         self.xianyu = XianyuApis(self.cookies, self.device_id)
         self.ws = None
+        self.message_repository = MessageRepository.from_env()
+        self.reply_agent = ReplyAgent.from_env()
+        self.history_limit = 12
 
     async def list_all_conversations(self, cid):
         headers = {
@@ -35,7 +40,7 @@ class XianyuLive:
             "Accept-Encoding": "gzip, deflate, br, zstd",
             "Accept-Language": "zh-CN,zh;q=0.9",
         }
-        async with websockets.connect(self.base_url, extra_headers=headers) as websocket:
+        async with websockets.connect(self.base_url, additional_headers=headers) as websocket:
             asyncio.create_task(self.init(websocket))
             send_mid = generate_mid()
             msg = {
@@ -266,8 +271,8 @@ class XianyuLive:
             "Accept-Encoding": "gzip, deflate, br, zstd",
             "Accept-Language": "zh-CN,zh;q=0.9",
         }
-        threading.Thread(target=self.user_alive).start()
-        async with websockets.connect(self.base_url, extra_headers=headers) as websocket:
+        threading.Thread(target=self.user_alive, daemon=True).start()
+        async with websockets.connect(self.base_url, additional_headers=headers) as websocket:
             asyncio.create_task(self.init(websocket))
             asyncio.create_task(self.heart_beat(websocket))
             async for message in websocket:
@@ -291,36 +296,109 @@ class XianyuLive:
                 await self.handle_message(message, websocket)
 
     async def handle_message(self, message, websocket):
+        data = None
         try:
             data = message["body"]["syncPushPackage"]["data"][0]["data"]
             data = json.loads(data)
             # logger.info(f"无需解密 message: {data}")
-        except Exception as e:
+        except Exception:
+            if data is None:
+                return
             try:
-                data = decrypt(data)
-                message = json.loads(data)
-                # logger.info(f"解密的 message: {message}")
+                decrypted_data = decrypt(data)
+            except Exception:
+                return
+            try:
+                payload = json.loads(decrypted_data)
+            except Exception:
+                return
 
-                send_user_name = message["1"]["10"]["reminderTitle"]
-                send_user_id = message["1"]["10"]["senderUserId"]
-                send_message = message["1"]["10"]["reminderContent"]
+            try:
+                send_user_name = payload["1"]["10"]["reminderTitle"]
+                send_user_id = payload["1"]["10"]["senderUserId"]
+                send_message = payload["1"]["10"]["reminderContent"]
                 logger.info(f"user: {send_user_name}, 发送给我的信息 message: {send_message}")
 
-                cid = message["1"]["2"]
+                cid = payload["1"]["2"]
                 cid = cid.split('@')[0]
+                item_id = self._extract_item_id(payload)
 
-                # 回复文字
-                # reply = f'Hello, {send_user_name}! I am a robot. I am not available now. I will reply to you later.'
-                reply = f'{send_user_name} 说了: {send_message}'
-                await self.send_msg(websocket, cid, send_user_id, make_text(reply))
+                await self._reply_to_customer(
+                    websocket,
+                    cid,
+                    send_user_id,
+                    send_user_name,
+                    send_message,
+                    item_id,
+                )
+            except Exception:
+                logger.exception("处理闲鱼消息失败")
 
-                # 回复图片
-                # res_json = self.xianyu.upload_media(r"D:\Desktop\1.png")
-                # image_object = res_json["object"]
-                # width, height = map(int, image_object["pix"].split('x'))
-                # await self.send_msg(websocket, cid, send_user_id, make_image(image_object["url"], width, height))
-            except Exception as e:
-                pass
+    def _extract_item_id(self, payload):
+        candidate_paths = [
+            ("1", "10", "itemId"),
+            ("1", "10", "item_id"),
+            ("1", "10", "itemID"),
+            ("1", "10", "itemid"),
+            ("1", "10", "itemInfo", "itemId"),
+        ]
+        for path in candidate_paths:
+            current = payload
+            for key in path:
+                if not isinstance(current, dict) or key not in current:
+                    current = None
+                    break
+                current = current[key]
+            if current not in (None, ""):
+                return str(current)
+        return None
+
+    async def _store_message(self, cid, sender_user_id, role, content, item_id):
+        if self.message_repository is None:
+            return False
+        try:
+            await asyncio.to_thread(
+                self.message_repository.insert_message,
+                cid,
+                sender_user_id,
+                role,
+                content,
+                item_id,
+            )
+            return True
+        except Exception as exc:
+            logger.warning(f"保存消息失败，已降级继续运行: {exc}")
+            return False
+
+    async def _load_history(self, sender_user_id):
+        if self.message_repository is None:
+            return []
+        try:
+            return await asyncio.to_thread(
+                self.message_repository.get_recent_messages,
+                sender_user_id,
+                self.history_limit + 1,
+            )
+        except Exception as exc:
+            logger.warning(f"读取历史消息失败，已降级只用当前消息: {exc}")
+            return []
+
+    async def _reply_to_customer(self, websocket, cid, sender_user_id, sender_user_name, send_message, item_id):
+        user_saved = await self._store_message(cid, sender_user_id, "user", send_message, item_id)
+        history = await self._load_history(sender_user_id)
+        prior_history = history[:-1] if user_saved and history else history
+
+        reply = await self.reply_agent.generate_reply(
+            cid=cid,
+            sender_user_id=sender_user_id,
+            current_message=send_message,
+            history=prior_history,
+            sender_user_name=sender_user_name,
+            item_id=item_id,
+        )
+
+        await self._store_message(cid, sender_user_id, "assistant", reply, item_id)
+        await self.send_msg(websocket, cid, sender_user_id, make_text(reply))
 
 
 if __name__ == '__main__':

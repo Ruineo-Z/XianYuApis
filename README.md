@@ -81,11 +81,33 @@ cp .env.example .env
 
 > Cookie 必须是**登录后的状态**，否则无法获取消息。
 
+### 配置 AI 客服（可选）
+
+如果你想启用“长期记忆 + LangChain 回复”，再补上这几项：
+
+- `SUPABASE_URL`
+- `SUPABASE_SERVICE_ROLE_KEY`
+- `LLM_BASE_URL`
+- `LLM_API_KEY`
+- `LLM_MODEL`
+
+`supabase/schema.sql` 里已经给了最小建表 SQL，把它在 Supabase SQL editor 里执行一次即可。
+
+如果这些变量没配，项目也能启动，只是会退化成无记忆的安全兜底回复。
+
 
 ### 直接运行
 
 ```bash
 uv run python goofish_live.py
+```
+
+`goofish_live.py` 是一个常驻的 WebSocket worker，不是 Web 服务。
+
+如果你想单独测试 Agent 逻辑，直接跑：
+
+```bash
+uv run pytest tests/test_agent.py -v
 ```
 
 ---
@@ -96,12 +118,20 @@ uv run python goofish_live.py
 XianYuApis/
 ├── pyproject.toml       # uv/项目元数据
 ├── uv.lock              # 锁定的依赖版本
+├── agent.py             # LangChain 回复生成
 ├── goofish_live.py      # 主入口：WebSocket 消息监听 & 回复逻辑（在此接入 AI）
 ├── goofish_apis.py      # HTTP API 封装（登录、刷新 Token、商品详情、上传媒体）
 ├── message/
 │   ├── types.py         # 消息类型定义（TextContent / ImageContent / AudioContent）
+├── storage/
+│   └── messages.py      # Supabase 消息历史读写
+├── supabase/
+│   └── schema.sql       # 最小建表 SQL
 ├── utils/
 │   └── goofish_utils.py # 工具函数（sign 签名、Cookie 处理、消息解密）
+├── tests/
+│   ├── test_agent.py    # Agent 单测
+│   └── test_messages.py # 历史存储单测
 ├── .env.example         # 环境变量示例
 ├── static/
 │   └── goofish_js_*.js  # 逆向 JS（sign 签名核心算法）
@@ -113,7 +143,7 @@ XianYuApis/
 
 ## 接入 AI 智能体
 
-在 `goofish_live.py` 的 `handle_message` 方法中替换回复逻辑即可：
+当前版本已经把这条链路接到 `agent.py` 和 `storage/messages.py` 了；如果你后面要改提示词，主要看 `agent.py`：
 
 ```python
 async def handle_message(self, message, websocket):

@@ -1,0 +1,56 @@
+import asyncio
+from types import SimpleNamespace
+
+from agent import ReplyAgent
+from storage.messages import MessageRecord
+
+
+class RecordingLLM:
+    def __init__(self, reply):
+        self.reply = reply
+        self.received_messages = None
+
+    async def ainvoke(self, messages):
+        self.received_messages = messages
+        return SimpleNamespace(content=self.reply)
+
+
+def test_reply_agent_builds_prompt_from_history_and_current_message():
+    llm = RecordingLLM("可以，我帮你确认一下。")
+    agent = ReplyAgent(llm=llm)
+    history = [
+        MessageRecord(
+            cid="cid-1",
+            sender_user_id="user-1",
+            role="user",
+            content="你好",
+            item_id="item-1",
+            created_at="2026-04-13T10:00:00+08:00",
+        ),
+        MessageRecord(
+            cid="cid-1",
+            sender_user_id="user-1",
+            role="assistant",
+            content="你好，请问想了解什么？",
+            item_id="item-1",
+            created_at="2026-04-13T10:00:01+08:00",
+        ),
+    ]
+
+    reply = asyncio.run(
+        agent.generate_reply(
+            cid="cid-1",
+            sender_user_id="user-1",
+            current_message="这个还能便宜吗？",
+            history=history,
+            sender_user_name="小王",
+            item_id="item-1",
+        )
+    )
+
+    assert reply == "可以，我帮你确认一下。"
+    assert llm.received_messages is not None
+    assert len(llm.received_messages) == 4
+    assert "cid-1" in llm.received_messages[0].content
+    assert "item-1" in llm.received_messages[0].content
+    assert llm.received_messages[-1].content == "这个还能便宜吗？"

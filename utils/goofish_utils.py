@@ -92,6 +92,12 @@ def get_required_env(name: str) -> str:
         )
     return value
 
+def get_optional_env(name: str, default: str = "") -> str:
+    value = os.getenv(name, "").strip()
+    if not value:
+        return default
+    return value
+
 if __name__ == '__main__':
     # t = 1741667630548
     # token = 'b7e897bf9767618a32b439c6103fe1cb'
