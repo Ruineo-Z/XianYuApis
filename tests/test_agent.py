@@ -1,4 +1,5 @@
 import asyncio
+import time
 from types import SimpleNamespace
 
 from agent import ReplyAgent
@@ -54,3 +55,29 @@ def test_reply_agent_builds_prompt_from_history_and_current_message():
     assert "cid-1" in llm.received_messages[0].content
     assert "item-1" in llm.received_messages[0].content
     assert llm.received_messages[-1].content == "这个还能便宜吗？"
+
+
+class SlowLLM:
+    async def ainvoke(self, messages):
+        await asyncio.sleep(0.1)
+        return SimpleNamespace(content="迟到的回复")
+
+
+def test_reply_agent_times_out_and_falls_back():
+    agent = ReplyAgent(llm=SlowLLM(), timeout_seconds=0.01)
+
+    started_at = time.perf_counter()
+    reply = asyncio.run(
+        agent.generate_reply(
+            cid="cid-1",
+            sender_user_id="user-1",
+            current_message="这个还能便宜吗？",
+            history=[],
+            sender_user_name="小王",
+            item_id="item-1",
+        )
+    )
+    elapsed = time.perf_counter() - started_at
+
+    assert reply == "你好，小王，我先帮你看一下。"
+    assert elapsed < 0.1

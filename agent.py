@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from typing import List, Sequence
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
@@ -22,26 +23,39 @@ SYSTEM_PROMPT = """你是闲鱼店铺的人工客服助手。
 
 
 class ReplyAgent:
-    def __init__(self, llm=None):
+    def __init__(self, llm=None, timeout_seconds: float = 25.0):
         self.llm = llm
+        self.timeout_seconds = timeout_seconds
 
     @classmethod
     def from_env(cls):
         base_url = get_optional_env("LLM_BASE_URL")
         api_key = get_optional_env("LLM_API_KEY")
         model = get_optional_env("LLM_MODEL")
+        timeout_raw = get_optional_env("LLM_TIMEOUT_SECONDS", "25")
+
+        try:
+            timeout_seconds = float(timeout_raw)
+        except ValueError:
+            timeout_seconds = 25.0
 
         if not base_url or not api_key or not model:
             logger.warning("LLM env is incomplete, falling back to canned replies.")
-            return cls()
+            return cls(timeout_seconds=timeout_seconds)
 
         try:
-            llm = ChatOpenAI(model=model, base_url=base_url, api_key=api_key, temperature=0.2)
+            llm = ChatOpenAI(
+                model=model,
+                base_url=base_url,
+                api_key=api_key,
+                temperature=0.2,
+                timeout=timeout_seconds,
+            )
         except Exception as exc:
             logger.warning(f"Failed to initialize LLM client, falling back to canned replies: {exc}")
-            return cls()
+            return cls(timeout_seconds=timeout_seconds)
 
-        return cls(llm)
+        return cls(llm, timeout_seconds=timeout_seconds)
 
     def _history_to_messages(self, history: Sequence[MessageRecord]) -> List[BaseMessage]:
         messages: List[BaseMessage] = []
@@ -116,7 +130,15 @@ class ReplyAgent:
         )
 
         try:
-            response = await self.llm.ainvoke(prompt_messages)
+            response = await asyncio.wait_for(
+                self.llm.ainvoke(prompt_messages),
+                timeout=self.timeout_seconds,
+            )
+        except TimeoutError:
+            logger.warning(
+                f"LLM call timed out after {self.timeout_seconds} seconds, falling back to canned replies."
+            )
+            return self._fallback_reply(sender_user_name)
         except Exception as exc:
             logger.warning(f"LLM call failed, falling back to canned replies: {exc}")
             return self._fallback_reply(sender_user_name)

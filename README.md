@@ -90,6 +90,7 @@ cp .env.example .env
 - `LLM_BASE_URL`
 - `LLM_API_KEY`
 - `LLM_MODEL`
+- `LLM_TIMEOUT_SECONDS`
 
 `supabase/schema.sql` 里已经给了最小建表 SQL，把它在 Supabase SQL editor 里执行一次即可。
 

@@ -397,8 +397,8 @@ class XianyuLive:
             item_id=item_id,
         )
 
-        await self._store_message(cid, sender_user_id, "assistant", reply, item_id)
         await self.send_msg(websocket, cid, sender_user_id, make_text(reply))
+        await self._store_message(cid, sender_user_id, "assistant", reply, item_id)
 
 
 if __name__ == '__main__':
