@@ -66,7 +66,46 @@ class ReplyAgent:
                 messages.append(HumanMessage(content=record.content))
         return messages
 
-    def _build_prompt(self, cid, sender_user_id, sender_user_name, item_id):
+    def _format_item_context(self, item_context):
+        if not item_context:
+            return ""
+
+        if isinstance(item_context, str):
+            text = item_context.strip()
+            if not text:
+                return ""
+            return "\n\n商品信息：\n" + text
+
+        if not isinstance(item_context, dict):
+            return ""
+
+        lines = []
+        item_id = item_context.get("item_id") or item_context.get("itemId")
+        title = item_context.get("title")
+        price = item_context.get("price")
+        desc = item_context.get("desc")
+        main_pic = item_context.get("main_pic") or item_context.get("mainPic")
+        summary = item_context.get("summary")
+
+        if item_id:
+            lines.append(f"- 商品ID: {item_id}")
+        if title:
+            lines.append(f"- 标题: {title}")
+        if price:
+            lines.append(f"- 价格: {price}")
+        if desc:
+            lines.append(f"- 描述: {desc}")
+        if main_pic:
+            lines.append(f"- 主图: {main_pic}")
+        if summary and summary not in lines:
+            lines.append(f"- 摘要: {summary}")
+
+        if not lines:
+            return ""
+
+        return "\n\n商品信息：\n" + "\n".join(lines)
+
+    def _build_prompt(self, cid, sender_user_id, sender_user_name, item_id, item_context=None):
         user_name = sender_user_name or sender_user_id or "用户"
         item_label = item_id or "未知"
         system_prompt = (
@@ -76,6 +115,7 @@ class ReplyAgent:
             + f"\nsender_user_id: {sender_user_id}"
             + f"\n对方昵称: {user_name}"
             + f"\nitem_id: {item_label}"
+            + self._format_item_context(item_context)
         )
         return ChatPromptTemplate.from_messages(
             [
@@ -115,6 +155,7 @@ class ReplyAgent:
         history,
         sender_user_name=None,
         item_id=None,
+        item_context=None,
     ):
         current_message = (current_message or "").strip()
         if not current_message:
@@ -123,7 +164,7 @@ class ReplyAgent:
         if self.llm is None:
             return self._fallback_reply(sender_user_name)
 
-        prompt = self._build_prompt(cid, sender_user_id, sender_user_name, item_id)
+        prompt = self._build_prompt(cid, sender_user_id, sender_user_name, item_id, item_context=item_context)
         prompt_messages = prompt.format_messages(
             history=self._history_to_messages(history),
             input=current_message,

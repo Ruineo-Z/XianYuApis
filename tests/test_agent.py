@@ -57,6 +57,32 @@ def test_reply_agent_builds_prompt_from_history_and_current_message():
     assert llm.received_messages[-1].content == "这个还能便宜吗？"
 
 
+def test_reply_agent_includes_item_context_in_prompt():
+    llm = RecordingLLM("可以，我帮你确认一下。")
+    agent = ReplyAgent(llm=llm)
+
+    reply = asyncio.run(
+        agent.generate_reply(
+            cid="cid-1",
+            sender_user_id="user-1",
+            current_message="这个还能便宜吗？",
+            history=[],
+            sender_user_name="小王",
+            item_id="item-1",
+            item_context={
+                "item_id": "item-1",
+                "title": "九成新办公椅",
+                "price": "1500",
+            },
+        )
+    )
+
+    assert reply == "可以，我帮你确认一下。"
+    assert llm.received_messages is not None
+    assert "九成新办公椅" in llm.received_messages[0].content
+    assert "1500" in llm.received_messages[0].content
+
+
 class SlowLLM:
     async def ainvoke(self, messages):
         await asyncio.sleep(0.1)

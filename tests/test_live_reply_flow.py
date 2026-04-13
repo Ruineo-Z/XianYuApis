@@ -31,9 +31,21 @@ class RecordingRepository:
 class FixedReplyAgent:
     def __init__(self, reply):
         self.reply = reply
+        self.last_kwargs = None
 
-    async def generate_reply(self, **_kwargs):
+    async def generate_reply(self, **kwargs):
+        self.last_kwargs = kwargs
         return self.reply
+
+
+class FakeXianyuApis:
+    def __init__(self, item_info):
+        self.item_info = item_info
+        self.requested_item_ids = []
+
+    def get_item_info(self, item_id):
+        self.requested_item_ids.append(item_id)
+        return self.item_info
 
 
 class FakeWebSocket:
@@ -191,6 +203,7 @@ def test_handle_message_skips_system_reminder_message(monkeypatch):
                 "reminderTitle": "x***5",
                 "senderUserId": "2222323614317",
                 "senderUserType": 2,
+                "reminderType": 1,
                 "reminderContent": "[不想宝贝被砍价?设置不砍价回复  ]",
             },
         }
@@ -215,4 +228,115 @@ def test_handle_message_skips_system_reminder_message(monkeypatch):
 
     assert websocket_events == []
     assert live.message_repository.events == []
-    assert info_messages == []
+    assert any("handled=False" in message for message in info_messages)
+    assert any("senderUserType=2" in message for message in info_messages)
+
+
+def test_handle_message_processes_customer_message_even_if_text_looks_like_system_copy(monkeypatch):
+    live = make_live()
+    websocket_events = []
+    websocket = FakeWebSocket(websocket_events)
+    info_messages = []
+
+    payload = {
+        "1": {
+            "2": "cid-1@goofish",
+            "10": {
+                "reminderTitle": "x***5",
+                "senderUserId": "user-1",
+                "senderUserType": 0,
+                "reminderContent": "小主回来啦，AI回复已暂停",
+            },
+        }
+    }
+    monkeypatch.setattr(goofish_live.logger, "info", lambda message: info_messages.append(message))
+    monkeypatch.setattr(goofish_live, "decrypt", lambda _data: json.dumps(payload))
+
+    message = {
+        "body": {
+            "syncPushPackage": {
+                "data": [
+                    {
+                        "objectType": 40000,
+                        "data": "encrypted",
+                    }
+                ]
+            }
+        }
+    }
+
+    asyncio.run(live.handle_message(message, websocket))
+
+    assert websocket_events == ["send"]
+    assert live.message_repository.events == [
+        ("user", "小主回来啦，AI回复已暂停"),
+        ("assistant", "可以，我帮你看一下。"),
+    ]
+    assert any("handled=True" in message for message in info_messages)
+    assert any("senderUserType=0" in message for message in info_messages)
+
+
+def test_parse_customer_message_event_uses_session_item_id(monkeypatch):
+    live = make_live()
+
+    payload = {
+        "1": {
+            "2": "cid-1@goofish",
+            "10": {
+                "reminderTitle": "小王",
+                "senderUserId": "user-1",
+                "reminderContent": "这个还能便宜吗？",
+            },
+        },
+        "sessionInfo": {
+            "itemInfo": {
+                "itemId": "item-1",
+                "title": "九成新办公椅",
+            }
+        },
+    }
+    monkeypatch.setattr(goofish_live, "decrypt", lambda _data: json.dumps(payload))
+
+    parsed = live._parse_customer_message_event(
+        {
+            "objectType": 40000,
+            "data": "encrypted",
+        }
+    )
+
+    assert parsed is not None
+    assert parsed["item_id"] == "item-1"
+
+
+def test_reply_to_customer_injects_item_context(monkeypatch):
+    live = make_live()
+    live.xianyu = FakeXianyuApis(
+        {
+            "data": {
+                "itemInfo": {
+                    "itemId": "item-1",
+                    "title": "九成新办公椅",
+                    "price": "1500",
+                    "mainPic": "https://example.com/chair.jpg",
+                }
+            }
+        }
+    )
+    live.reply_agent = FixedReplyAgent("可以，我帮你看一下。")
+    websocket = FakeWebSocket([])
+
+    asyncio.run(
+        live._reply_to_customer(
+            websocket,
+            "cid-1",
+            "user-1",
+            "小王",
+            "这个还能便宜吗？",
+            "item-1",
+        )
+    )
+
+    assert live.xianyu.requested_item_ids == ["item-1"]
+    assert live.reply_agent.last_kwargs is not None
+    assert live.reply_agent.last_kwargs["item_context"]["title"] == "九成新办公椅"
+    assert live.reply_agent.last_kwargs["item_context"]["price"] == "1500"

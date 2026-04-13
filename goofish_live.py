@@ -30,6 +30,8 @@ class XianyuLive:
         self.message_repository = MessageRepository.from_env()
         self.reply_agent = ReplyAgent.from_env()
         self.history_limit = 12
+        self.item_context_cache = {}
+        self.cid_item_id_cache = {}
 
     async def list_all_conversations(self, cid):
         headers = {
@@ -310,18 +312,20 @@ class XianyuLive:
             return
 
         for sync_event in sync_events:
-            customer_message = self._parse_customer_message_event(sync_event)
+            object_type = self._sync_event_object_type(sync_event)
+            if object_type != self.MESSAGE_ADD_OBJECT_TYPE:
+                continue
+
+            message_fields = self._extract_sync_event_fields(sync_event)
+            customer_message = self._parse_customer_message_event(sync_event, message_fields)
+            event_summary = self._format_sync_event_summary(sync_event, message_fields)
             if customer_message is None:
+                logger.info(f"sync event ignored: {event_summary}, handled=False")
                 continue
 
             try:
-                object_type = self._sync_event_object_type(sync_event)
-                data_preview = self._preview_sync_event_data(sync_event)
                 display_name = customer_message["send_user_name"] or customer_message["send_user_id"]
-                logger.info(
-                    f"sync event handled: objectType={object_type}, cid={customer_message['cid']}, "
-                    f"sender={customer_message['send_user_id']}, handled=True, data_preview={data_preview}"
-                )
+                logger.info(f"sync event handled: {event_summary}, handled=True")
                 logger.info(
                     f"user: {display_name}, 发送给我的信息 message: {customer_message['send_message']}"
                 )
@@ -344,6 +348,69 @@ class XianyuLive:
             return int(sync_event.get("objectType"))
         except (TypeError, ValueError):
             return None
+
+    def _decode_sync_event_payload(self, raw_data):
+        if raw_data is None:
+            return None
+
+        if isinstance(raw_data, dict):
+            return raw_data
+
+        if isinstance(raw_data, bytes):
+            try:
+                raw_data = raw_data.decode("utf-8")
+            except Exception:
+                raw_data = raw_data.decode("utf-8", errors="ignore")
+
+        if not isinstance(raw_data, str):
+            return None
+
+        try:
+            return json.loads(raw_data)
+        except Exception:
+            try:
+                return json.loads(decrypt(raw_data))
+            except Exception:
+                return None
+
+    def _extract_sync_event_fields(self, sync_event):
+        if not isinstance(sync_event, dict):
+            return None
+
+        object_type = self._sync_event_object_type(sync_event)
+        if object_type != self.MESSAGE_ADD_OBJECT_TYPE:
+            return None
+
+        payload = self._decode_sync_event_payload(sync_event.get("data"))
+        if not isinstance(payload, dict):
+            return None
+
+        message_block = payload.get("1")
+        if not isinstance(message_block, dict):
+            return None
+
+        message_extension = message_block.get("10")
+        if not isinstance(message_extension, dict):
+            return None
+
+        return {
+            "object_type": object_type,
+            "payload": payload,
+            "message_block": message_block,
+            "message_extension": message_extension,
+        }
+
+    def _preview_text(self, value, max_length=80):
+        if value is None:
+            return "None"
+
+        if not isinstance(value, str):
+            value = str(value)
+
+        preview = value.replace("\n", " ").strip()
+        if len(preview) > max_length:
+            return preview[:max_length] + "..."
+        return preview
 
     def _preview_sync_event_data(self, sync_event, max_length=160):
         if not isinstance(sync_event, dict):
@@ -371,43 +438,35 @@ class XianyuLive:
             return preview[:max_length] + "..."
         return preview
 
-    def _parse_customer_message_event(self, sync_event):
-        if not isinstance(sync_event, dict):
+    def _format_sync_event_summary(self, sync_event, message_fields=None):
+        object_type = self._sync_event_object_type(sync_event)
+        if message_fields is None:
+            message_fields = self._extract_sync_event_fields(sync_event)
+
+        if not message_fields:
+            return f"objectType={object_type}, data_preview={self._preview_sync_event_data(sync_event)}"
+
+        message_block = message_fields["message_block"]
+        message_extension = message_fields["message_extension"]
+        cid = message_block.get("2")
+        return (
+            f"objectType={object_type}, cid={cid}, "
+            f"senderUserType={message_extension.get('senderUserType')}, "
+            f"reminderType={message_extension.get('reminderType')}, "
+            f"senderUserId={message_extension.get('senderUserId')}, "
+            f"reminderTitle={self._preview_text(message_extension.get('reminderTitle'))}, "
+            f"reminderContent_preview={self._preview_text(message_extension.get('reminderContent'))}"
+        )
+
+    def _parse_customer_message_event(self, sync_event, message_fields=None):
+        if message_fields is None:
+            message_fields = self._extract_sync_event_fields(sync_event)
+
+        if not message_fields:
             return None
 
-        try:
-            object_type = int(sync_event.get("objectType"))
-        except (TypeError, ValueError):
-            return None
-        if object_type != self.MESSAGE_ADD_OBJECT_TYPE:
-            return None
-
-        raw_data = sync_event.get("data")
-        if raw_data is None:
-            return None
-
-        payload = None
-        if isinstance(raw_data, dict):
-            payload = raw_data
-        else:
-            try:
-                payload = json.loads(raw_data)
-            except Exception:
-                try:
-                    payload = json.loads(decrypt(raw_data))
-                except Exception:
-                    return None
-
-        if not isinstance(payload, dict):
-            return None
-
-        message_block = payload.get("1")
-        if not isinstance(message_block, dict):
-            return None
-
-        message_extension = message_block.get("10")
-        if not isinstance(message_extension, dict):
-            return None
+        message_block = message_fields["message_block"]
+        message_extension = message_fields["message_extension"]
 
         send_user_id = message_extension.get("senderUserId")
         send_message = message_extension.get("reminderContent")
@@ -416,7 +475,7 @@ class XianyuLive:
             return None
 
         send_user_name = message_extension.get("reminderTitle")
-        if self._is_system_message(message_extension, send_message):
+        if self._is_system_message(message_extension, send_user_id):
             return None
 
         send_user_id = send_user_id.strip()
@@ -430,7 +489,7 @@ class XianyuLive:
             "send_user_id": send_user_id,
             "send_message": send_message,
             "cid": cid,
-            "item_id": self._extract_item_id(payload),
+            "item_id": self._extract_item_id(message_fields["payload"]),
         }
 
     def _coerce_int(self, value):
@@ -439,16 +498,13 @@ class XianyuLive:
         except (TypeError, ValueError):
             return None
 
-    def _is_system_message(self, message_extension, send_message):
+    def _is_system_message(self, message_extension, send_user_id=None):
         sender_user_type = self._coerce_int(message_extension.get("senderUserType"))
-        if sender_user_type == 2:
+        if sender_user_type in (2, 3):
             return True
 
-        normalized_message = (send_message or "").strip()
-        if normalized_message.startswith("[") and normalized_message.endswith("]"):
-            inner_message = normalized_message[1:-1].strip()
-            if any(keyword in inner_message for keyword in ("设置", "系统", "提示", "回复")):
-                return True
+        if isinstance(send_user_id, str) and send_user_id.strip() == self.myid:
+            return True
 
         return False
 
@@ -459,6 +515,13 @@ class XianyuLive:
             ("1", "10", "itemID"),
             ("1", "10", "itemid"),
             ("1", "10", "itemInfo", "itemId"),
+            ("itemInfo", "itemId"),
+            ("sessionInfo", "itemInfo", "itemId"),
+            ("sessionInfo", "itemId"),
+            ("1", "sessionInfo", "itemInfo", "itemId"),
+            ("1", "sessionInfo", "itemId"),
+            ("message", "sessionInfo", "itemInfo", "itemId"),
+            ("message", "itemInfo", "itemId"),
         ]
         for path in candidate_paths:
             current = payload
@@ -501,8 +564,103 @@ class XianyuLive:
             logger.warning(f"读取历史消息失败，已降级只用当前消息: {exc}")
             return []
 
+    def _resolve_item_id(self, cid, item_id):
+        if isinstance(item_id, str) and item_id.strip():
+            return item_id.strip()
+        cached_item_id = self.cid_item_id_cache.get(cid)
+        if isinstance(cached_item_id, str) and cached_item_id.strip():
+            return cached_item_id.strip()
+        return None
+
+    def _find_first_value(self, data, keys):
+        if isinstance(data, dict):
+            for key in keys:
+                value = data.get(key)
+                if value not in (None, "", [], {}):
+                    return value
+            for value in data.values():
+                found = self._find_first_value(value, keys)
+                if found not in (None, "", [], {}):
+                    return found
+        elif isinstance(data, list):
+            for value in data:
+                found = self._find_first_value(value, keys)
+                if found not in (None, "", [], {}):
+                    return found
+        return None
+
+    def _stringify_item_value(self, value):
+        if value in (None, "", [], {}):
+            return ""
+        if isinstance(value, str):
+            return value.strip()
+        if isinstance(value, (int, float, bool)):
+            return str(value)
+        try:
+            return json.dumps(value, ensure_ascii=False)
+        except Exception:
+            return str(value)
+
+    def _build_item_context(self, item_info, item_id):
+        if not isinstance(item_info, dict):
+            return {
+                "item_id": item_id,
+                "summary": f"商品ID: {item_id}",
+            }
+
+        title = self._stringify_item_value(self._find_first_value(item_info, ("title", "itemTitle", "name")))
+        price = self._stringify_item_value(
+            self._find_first_value(item_info, ("currentPrice", "salePrice", "price", "origPrice", "originalPrice", "priceInCent"))
+        )
+        desc = self._stringify_item_value(self._find_first_value(item_info, ("desc", "description", "detail", "content")))
+        main_pic = self._stringify_item_value(
+            self._find_first_value(item_info, ("mainPic", "mainImage", "picUrl", "imageUrl", "image"))
+        )
+
+        summary_lines = [f"商品ID: {item_id}"]
+        if title:
+            summary_lines.append(f"标题: {title}")
+        if price:
+            summary_lines.append(f"价格: {price}")
+        if desc:
+            summary_lines.append(f"描述: {desc}")
+        if main_pic:
+            summary_lines.append(f"主图: {main_pic}")
+
+        return {
+            "item_id": item_id,
+            "title": title or None,
+            "price": price or None,
+            "desc": desc or None,
+            "main_pic": main_pic or None,
+            "summary": "\n".join(summary_lines),
+        }
+
+    async def _load_item_context(self, cid, item_id):
+        resolved_item_id = self._resolve_item_id(cid, item_id)
+        if not resolved_item_id:
+            return None
+
+        cached_context = self.item_context_cache.get(resolved_item_id)
+        if cached_context is not None:
+            self.cid_item_id_cache[cid] = resolved_item_id
+            return cached_context
+
+        try:
+            item_info = await asyncio.to_thread(self.xianyu.get_item_info, resolved_item_id)
+        except Exception as exc:
+            logger.warning(f"读取商品详情失败，已降级继续运行: {exc}")
+            return None
+
+        item_context = self._build_item_context(item_info, resolved_item_id)
+        if item_context:
+            self.item_context_cache[resolved_item_id] = item_context
+            self.cid_item_id_cache[cid] = resolved_item_id
+        return item_context
+
     async def _reply_to_customer(self, websocket, cid, sender_user_id, sender_user_name, send_message, item_id):
         user_saved = await self._store_message(cid, sender_user_id, "user", send_message, item_id)
+        item_context = await self._load_item_context(cid, item_id)
         history = await self._load_history(sender_user_id)
         prior_history = history[:-1] if user_saved and history else history
 
@@ -513,6 +671,7 @@ class XianyuLive:
             history=prior_history,
             sender_user_name=sender_user_name,
             item_id=item_id,
+            item_context=item_context,
         )
 
         await self.send_msg(websocket, cid, sender_user_id, make_text(reply))
