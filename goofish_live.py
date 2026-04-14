@@ -510,6 +510,11 @@ class XianyuLive:
         send_user_id = message_extension.get("senderUserId")
         send_message = message_extension.get("reminderContent")
         cid = message_block.get("2")
+        logger.info(
+            f"[parse] reminderContent type={type(send_message).__name__}, "
+            f"value={repr(send_message)[:200] if send_message else 'None'}, "
+            f"reminderType={message_extension.get('reminderType')}"
+        )
         if not isinstance(send_user_id, str) or not isinstance(send_message, str) or not isinstance(cid, str):
             return None
 
