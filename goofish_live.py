@@ -501,6 +501,7 @@ class XianyuLive:
 
         # 只处理文字消息（contentType=1），其他类型（商品卡片、合约、位置等）不回复
         content_type = message_fields.get("content_type")
+        logger.info(f"[parse] contentType={content_type}, objectType={message_fields.get('object_type')}")
         if content_type != 1:
             return None
 
