@@ -327,7 +327,9 @@ class XianyuLive:
                 display_name = customer_message["send_user_name"] or customer_message["send_user_id"]
                 logger.info(f"sync event handled: {event_summary}, handled=True")
                 logger.info(
-                    f"user: {display_name}, 发送给我的信息 message: {customer_message['send_message']}"
+                    f"user: {display_name}, cid: {customer_message['cid']}, "
+                    f"item_id: {customer_message['item_id'] or '未知'}, "
+                    f"message: {customer_message['send_message']}"
                 )
                 await self._reply_to_customer(
                     websocket,
@@ -686,23 +688,28 @@ class XianyuLive:
     async def _load_item_context(self, cid, item_id):
         resolved_item_id = self._resolve_item_id(cid, item_id)
         if not resolved_item_id:
+            logger.info(f"[item_context] cid={cid}, item_id=未解析到，跳过商品上下文")
             return None
 
         cached_context = self.item_context_cache.get(resolved_item_id)
         if cached_context is not None:
             self.cid_item_id_cache[cid] = resolved_item_id
+            logger.info(f"[item_context] cid={cid}, item_id={resolved_item_id}, 来源=缓存, title={cached_context.get('title', 'N/A')}")
             return cached_context
 
+        logger.info(f"[item_context] cid={cid}, item_id={resolved_item_id}, 来源=HTTP查询")
         try:
             item_info = await asyncio.to_thread(self.xianyu.get_item_info, resolved_item_id)
         except Exception as exc:
             logger.warning(f"读取商品详情失败，已降级继续运行: {exc}")
             return None
 
+        logger.debug(f"[item_context] 原始响应: {json.dumps(item_info, ensure_ascii=False)[:500]}")
         item_context = self._build_item_context(item_info, resolved_item_id)
         if item_context:
             self.item_context_cache[resolved_item_id] = item_context
             self.cid_item_id_cache[cid] = resolved_item_id
+            logger.info(f"[item_context] cid={cid}, item_id={resolved_item_id}, HTTP成功, title={item_context.get('title', 'N/A')}")
         return item_context
 
     async def _reply_to_customer(self, websocket, cid, sender_user_id, sender_user_name, send_message, item_id):
