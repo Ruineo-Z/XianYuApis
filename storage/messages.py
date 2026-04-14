@@ -49,15 +49,17 @@ class MessageRepository:
         }
         self.client.table("messages").insert(payload).execute()
 
-    def get_recent_messages(self, sender_user_id, limit=12):
-        response = (
+    def get_recent_messages(self, sender_user_id, cid=None, limit=12):
+        query = (
             self.client.table("messages")
             .select("cid,sender_user_id,role,content,item_id,created_at")
             .eq("sender_user_id", sender_user_id)
             .order("created_at", desc=True)
             .limit(limit)
-            .execute()
         )
+        if cid:
+            query = query.eq("cid", cid)
+        response = query.execute()
         rows = list(getattr(response, "data", []) or [])
         rows.sort(key=lambda row: row.get("created_at") or "")
         return [

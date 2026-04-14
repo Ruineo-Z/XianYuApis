@@ -600,14 +600,15 @@ class XianyuLive:
             logger.warning(f"保存消息失败，已降级继续运行: {exc}")
             return False
 
-    async def _load_history(self, sender_user_id):
+    async def _load_history(self, sender_user_id, cid=None):
         if self.message_repository is None:
             return []
         try:
             return await asyncio.to_thread(
                 self.message_repository.get_recent_messages,
                 sender_user_id,
-                self.history_limit + 1,
+                cid=cid,
+                limit=self.history_limit + 1,
             )
         except Exception as exc:
             logger.warning(f"读取历史消息失败，已降级只用当前消息: {exc}")
@@ -698,11 +699,24 @@ class XianyuLive:
             return cached_context
 
         logger.info(f"[item_context] cid={cid}, item_id={resolved_item_id}, 来源=HTTP查询")
-        try:
-            item_info = await asyncio.to_thread(self.xianyu.get_item_info, resolved_item_id)
-        except Exception as exc:
-            logger.warning(f"读取商品详情失败，已降级继续运行: {exc}")
-            return None
+        item_info = None
+        for attempt in range(2):
+            try:
+                item_info = await asyncio.to_thread(self.xianyu.get_item_info, resolved_item_id)
+            except Exception as exc:
+                logger.warning(f"读取商品详情失败，已降级继续运行: {exc}")
+                return None
+
+            # 检查是否被限流，如果是则重试一次
+            if isinstance(item_info, dict):
+                ret = item_info.get("ret", [])
+                ret_str = json.dumps(ret, ensure_ascii=False)
+                if "RGV587_ERROR" in ret_str or "FAIL_SYS_USER_VALIDATE" in ret_str:
+                    if attempt == 0:
+                        logger.info(f"[item_context] cid={cid}, item_id={resolved_item_id}, 限流重试中...")
+                        await asyncio.sleep(2)
+                        continue
+            break
 
         logger.debug(f"[item_context] 原始响应: {json.dumps(item_info, ensure_ascii=False)[:500]}")
         item_context = self._build_item_context(item_info, resolved_item_id)
@@ -715,7 +729,7 @@ class XianyuLive:
     async def _reply_to_customer(self, websocket, cid, sender_user_id, sender_user_name, send_message, item_id):
         user_saved = await self._store_message(cid, sender_user_id, "user", send_message, item_id)
         item_context = await self._load_item_context(cid, item_id)
-        history = await self._load_history(sender_user_id)
+        history = await self._load_history(sender_user_id, cid=cid)
         prior_history = history[:-1] if user_saved and history else history
 
         reply = await self.reply_agent.generate_reply(
