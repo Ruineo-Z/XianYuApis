@@ -393,11 +393,19 @@ class XianyuLive:
         if not isinstance(message_extension, dict):
             return None
 
+        # contentType 在 message_block["6"]["3"]["4"]
+        content_type = None
+        try:
+            content_type = int(message_block.get("6", {}).get("3", {}).get("4", 0))
+        except (TypeError, ValueError):
+            pass
+
         return {
             "object_type": object_type,
             "payload": payload,
             "message_block": message_block,
             "message_extension": message_extension,
+            "content_type": content_type,
         }
 
     def _preview_text(self, value, max_length=80):
@@ -465,6 +473,11 @@ class XianyuLive:
         if not message_fields:
             return None
 
+        # 只处理文字消息（contentType=1），其他类型（商品卡片、合约、位置等）不回复
+        content_type = message_fields.get("content_type")
+        if content_type != 1:
+            return None
+
         message_block = message_fields["message_block"]
         message_extension = message_fields["message_extension"]
 
@@ -498,17 +511,38 @@ class XianyuLive:
         except (TypeError, ValueError):
             return None
 
+    # 不需要 AI 回复的业务通知类型（基于 bizTag.taskId 判断，更稳定）
+    SYSTEM_BIZ_TASK_IDS = {
+        "TR3OTCk2QGnv",   # 退款成功_卖家
+        # "rLUNwkVpbHN5",   # 神奇鱼塘-蚂蚁森林能量  # 可选，通常不需要回复
+    }
+
     def _is_system_message(self, message_extension, send_user_id=None):
+        # 自己的消息不回复
+        if isinstance(send_user_id, str) and send_user_id.strip() == self.myid:
+            return True
+
+        # senderUserType 为系统级别
         sender_user_type = self._coerce_int(message_extension.get("senderUserType"))
         if sender_user_type in (2, 3):
             return True
 
-        if isinstance(send_user_id, str) and send_user_id.strip() == self.myid:
-            return True
+        # 通过 bizTag.taskId 判断业务通知（senderUserType=0 也可能是业务卡片）
+        biz_tag_raw = message_extension.get("bizTag", "")
+        if biz_tag_raw:
+            try:
+                biz_tag = json.loads(biz_tag_raw) if isinstance(biz_tag_raw, str) else biz_tag_raw
+                if isinstance(biz_tag, dict):
+                    task_id = biz_tag.get("taskId", "") or biz_tag.get("materialId", "")
+                    if task_id in self.SYSTEM_BIZ_TASK_IDS:
+                        return True
+            except Exception:
+                pass
 
         return False
 
     def _extract_item_id(self, payload):
+        # 优先：从 payload 已知路径查找
         candidate_paths = [
             ("1", "10", "itemId"),
             ("1", "10", "item_id"),
@@ -532,6 +566,19 @@ class XianyuLive:
                 current = current[key]
             if current not in (None, ""):
                 return str(current)
+
+        # 兜底：从 reminderUrl 里解析 itemId
+        try:
+            message_block = payload.get("1", {})
+            extension = message_block.get("10", {})
+            reminder_url = extension.get("reminderUrl", "")
+            if "itemId=" in reminder_url:
+                item_id = reminder_url.split("itemId=")[1].split("&")[0]
+                if item_id:
+                    return str(item_id)
+        except Exception:
+            pass
+
         return None
 
     async def _store_message(self, cid, sender_user_id, role, content, item_id):
