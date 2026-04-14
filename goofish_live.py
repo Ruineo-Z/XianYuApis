@@ -503,6 +503,11 @@ class XianyuLive:
         content_type = message_fields.get("content_type")
         logger.info(f"[parse] contentType={content_type}, objectType={message_fields.get('object_type')}")
         if content_type != 1:
+            # contentType=7 商品卡片：打印 field 10 全貌以便诊断
+            if content_type == 7:
+                payload = message_fields.get("payload", {})
+                field_10 = payload.get("1", {}).get("10", {})
+                logger.info(f"[item_card] field 10 full: {json.dumps(field_10, ensure_ascii=False)[:500]}")
             return None
 
         message_block = message_fields["message_block"]
@@ -631,8 +636,11 @@ class XianyuLive:
         """从商品卡片消息( contentType=7)中提取 title、price、pic"""
         try:
             message_block = payload.get("1", {})
-            item_card = message_block.get("10", {}).get("itemCard", {})
+            ext = message_block.get("10", {})
+            item_card = ext.get("itemCard", {})
             if not item_card:
+                # 打印 field 10 全貌，帮助诊断数据结构
+                logger.info(f"[item_card] field 10 keys={list(ext.keys()) if isinstance(ext, dict) else type(ext)}")
                 return None
             item = item_card.get("item", {})
             if not item:
