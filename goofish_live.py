@@ -324,6 +324,7 @@ class XianyuLive:
                 continue
 
             try:
+                is_link_preview = customer_message.get("_is_link_preview", False)
                 display_name = customer_message["send_user_name"] or customer_message["send_user_id"]
                 logger.info(f"sync event handled: {event_summary}, handled=True")
                 logger.info(
@@ -332,26 +333,25 @@ class XianyuLive:
                     f"message: {customer_message['send_message']}"
                 )
 
-                # 收到商品卡片时，直接缓存 title/price（无需调 HTTP）
+                # 收到商品卡片/链接预览时，缓存商品上下文（无需调 HTTP）
                 item_id = customer_message["item_id"]
-                item_card = customer_message.get("item_card")
-                if item_id and item_card:
-                    cached = self.item_context_cache.get(item_id, {})
+                item_hint = customer_message.get("item_hint")
+                if item_id and item_hint:
                     item_context = {
                         "item_id": item_id,
-                        "title": item_card.get("title", ""),
-                        "price": item_card.get("price", ""),
-                        "main_pic": item_card.get("main_pic", ""),
+                        "title": "",
+                        "price": "",
+                        "main_pic": "",
                         "desc": "",
-                        "summary": f"商品ID: {item_id}" + (f", 标题: {item_card.get('title')}" if item_card.get("title") else ""),
+                        "summary": f"商品ID: {item_id}, 商品信息: {item_hint}",
                     }
-                    # 合并：HTTP 数据优先，商品卡片数据兜底
-                    for key in ("title", "price", "main_pic", "desc"):
-                        if not item_context.get(key) and cached.get(key):
-                            item_context[key] = cached[key]
                     self.item_context_cache[item_id] = item_context
                     self.cid_item_id_cache[customer_message["cid"]] = item_id
-                    logger.info(f"[item_context] cid={customer_message['cid']}, item_id={item_id}, 来源=商品卡片, title={item_card.get('title', 'N/A')}")
+                    logger.info(f"[item_context] cid={customer_message['cid']}, item_id={item_id}, 来源=链接预览, hint={repr(item_hint[:50])}")
+
+                # 链接预览消息(contentType=7)不自动回复，只提取/缓存上下文
+                if is_link_preview:
+                    continue
 
                 await self._reply_to_customer(
                     websocket,
@@ -360,7 +360,7 @@ class XianyuLive:
                     customer_message["send_user_name"],
                     customer_message["send_message"],
                     customer_message["item_id"],
-                    item_hint=customer_message["send_message"],
+                    item_hint=customer_message.get("item_hint"),
                 )
             except Exception:
                 logger.exception("处理闲鱼消息失败")
@@ -499,16 +499,10 @@ class XianyuLive:
         if not message_fields:
             return None
 
-        # 只处理文字消息（contentType=1），其他类型（商品卡片、合约、位置等）不回复
+        # contentType=7 链接预览消息：提取 item_id 和商品信息，但不走 AI 自动回复
+        # contentType=1 文字消息：走完整 AI 回复流程
         content_type = message_fields.get("content_type")
         logger.info(f"[parse] contentType={content_type}, objectType={message_fields.get('object_type')}")
-        if content_type != 1:
-            # contentType=7 商品卡片：打印 field 10 全貌以便诊断
-            if content_type == 7:
-                payload = message_fields.get("payload", {})
-                field_10 = payload.get("1", {}).get("10", {})
-                logger.info(f"[item_card] field 10 full: {json.dumps(field_10, ensure_ascii=False)[:500]}")
-            return None
 
         message_block = message_fields["message_block"]
         message_extension = message_fields["message_extension"]
@@ -516,20 +510,56 @@ class XianyuLive:
         send_user_id = message_extension.get("senderUserId")
         send_message = message_extension.get("reminderContent")
         cid = message_block.get("2")
+
+        # 处理链接预览消息(contentType=7)：提取商品上下文但不自动回复
+        if content_type == 7:
+            payload = message_fields.get("payload", {})
+            field_10 = payload.get("1", {}).get("10", {})
+            reminder_url = field_10.get("reminderUrl", "")
+            detail_notice = field_10.get("detailNotice", "") or send_message or ""
+            # reminderContent 通常是 "[链接]xxx"，去掉前缀
+            link_text = detail_notice.strip()
+            if link_text.startswith("[链接]"):
+                link_text = link_text[4:].strip()
+            # 从 URL 提取 item_id
+            item_id = None
+            if "itemId=" in reminder_url:
+                try:
+                    item_id = reminder_url.split("itemId=")[1].split("&")[0]
+                except Exception:
+                    pass
+            logger.info(f"[parse] contentType=7 link preview: item_id={item_id}, link_text={repr(link_text[:100])}")
+            # 返回特殊标记，由 handle_message 决定是否回复
+            return {
+                "_is_link_preview": True,
+                "send_user_name": message_extension.get("reminderTitle", ""),
+                "send_user_id": str(send_user_id) if send_user_id else None,
+                "send_message": link_text,
+                "cid": str(cid).split("@")[0].strip() if cid else None,
+                "item_id": item_id,
+                "item_hint": link_text,
+            }
+
+        # 非文字消息（商品卡片/合约/位置等）不回复
+        if content_type != 1:
+            return None
+
+        send_user_id_raw = send_user_id
+        send_message_raw = send_message
         logger.info(
             f"[parse] reminderContent type={type(send_message).__name__}, "
             f"value={repr(send_message)[:200] if send_message else 'None'}, "
             f"reminderType={message_extension.get('reminderType')}"
         )
-        if not isinstance(send_user_id, str) or not isinstance(send_message, str) or not isinstance(cid, str):
+        if not isinstance(send_user_id_raw, str) or not isinstance(send_message_raw, str) or not isinstance(cid, str):
             return None
 
         send_user_name = message_extension.get("reminderTitle")
-        if self._is_system_message(message_extension, send_user_id):
+        if self._is_system_message(message_extension, send_user_id_raw):
             return None
 
-        send_user_id = send_user_id.strip()
-        send_message = send_message.strip()
+        send_user_id = send_user_id_raw.strip()
+        send_message = send_message_raw.strip()
         cid = cid.split("@")[0].strip()
         if not send_user_id or not send_message or not cid:
             return None
