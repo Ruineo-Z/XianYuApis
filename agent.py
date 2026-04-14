@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from typing import List, Sequence
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
@@ -23,9 +24,17 @@ SYSTEM_PROMPT = """你是闲鱼店铺的人工客服助手。
 
 
 class ReplyAgent:
-    def __init__(self, llm=None, timeout_seconds: float = 25.0):
+    def __init__(self, llm=None, timeout_seconds: float = 25.0, debug_prompt: bool = False):
         self.llm = llm
         self.timeout_seconds = timeout_seconds
+        self.debug_prompt = debug_prompt
+
+    @staticmethod
+    def _env_flag(name: str, default: bool = False) -> bool:
+        value = get_optional_env(name)
+        if not value:
+            return default
+        return value.lower() in ("1", "true", "yes", "on")
 
     @classmethod
     def from_env(cls):
@@ -39,9 +48,11 @@ class ReplyAgent:
         except ValueError:
             timeout_seconds = 25.0
 
+        debug_prompt = cls._env_flag("LLM_DEBUG_PROMPT", False)
+
         if not base_url or not api_key or not model:
             logger.warning("LLM env is incomplete, falling back to canned replies.")
-            return cls(timeout_seconds=timeout_seconds)
+            return cls(timeout_seconds=timeout_seconds, debug_prompt=debug_prompt)
 
         try:
             llm = ChatOpenAI(
@@ -53,9 +64,9 @@ class ReplyAgent:
             )
         except Exception as exc:
             logger.warning(f"Failed to initialize LLM client, falling back to canned replies: {exc}")
-            return cls(timeout_seconds=timeout_seconds)
+            return cls(timeout_seconds=timeout_seconds, debug_prompt=debug_prompt)
 
-        return cls(llm, timeout_seconds=timeout_seconds)
+        return cls(llm, timeout_seconds=timeout_seconds, debug_prompt=debug_prompt)
 
     def _history_to_messages(self, history: Sequence[MessageRecord]) -> List[BaseMessage]:
         messages: List[BaseMessage] = []
@@ -147,6 +158,16 @@ class ReplyAgent:
             return ""
         return str(content).strip()
 
+    def _format_prompt_messages(self, prompt_messages):
+        lines = []
+        for index, message in enumerate(prompt_messages):
+            role = getattr(message, "type", message.__class__.__name__.lower())
+            content = getattr(message, "content", message)
+            if isinstance(content, list):
+                content = self._coerce_text(content)
+            lines.append(f"[{index}] {role}: {content}")
+        return "\n".join(lines)
+
     async def generate_reply(
         self,
         cid,
@@ -169,6 +190,15 @@ class ReplyAgent:
             history=self._history_to_messages(history),
             input=current_message,
         )
+
+        if self.debug_prompt:
+            context_dump = json.dumps(item_context, ensure_ascii=False, default=str) if item_context is not None else "null"
+            logger.info(
+                f"LLM prompt context: cid={cid}, sender_user_id={sender_user_id}, "
+                f"sender_user_name={sender_user_name or ''}, item_id={item_id or '未知'}, "
+                f"item_context={context_dump}"
+            )
+            logger.info("LLM prompt assembled:\n" + self._format_prompt_messages(prompt_messages))
 
         try:
             response = await asyncio.wait_for(

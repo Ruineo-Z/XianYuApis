@@ -2,6 +2,7 @@ import asyncio
 import time
 from types import SimpleNamespace
 
+import agent as agent_module
 from agent import ReplyAgent
 from storage.messages import MessageRecord
 
@@ -81,6 +82,44 @@ def test_reply_agent_includes_item_context_in_prompt():
     assert llm.received_messages is not None
     assert "九成新办公椅" in llm.received_messages[0].content
     assert "1500" in llm.received_messages[0].content
+
+
+def test_reply_agent_debug_prompt_dump_includes_item_context(monkeypatch):
+    llm = RecordingLLM("可以，我帮你确认一下。")
+    agent = ReplyAgent(llm=llm, debug_prompt=True)
+    info_messages = []
+    monkeypatch.setattr(agent_module.logger, "info", lambda message: info_messages.append(message))
+
+    reply = asyncio.run(
+        agent.generate_reply(
+            cid="cid-1",
+            sender_user_id="user-1",
+            current_message="这个还能便宜吗？",
+            history=[
+                MessageRecord(
+                    cid="cid-1",
+                    sender_user_id="user-1",
+                    role="user",
+                    content="你好",
+                    item_id="item-1",
+                    created_at="2026-04-13T10:00:00+08:00",
+                )
+            ],
+            sender_user_name="小王",
+            item_id="item-1",
+            item_context={
+                "item_id": "item-1",
+                "title": "九成新办公椅",
+                "price": "1500",
+            },
+        )
+    )
+
+    assert reply == "可以，我帮你确认一下。"
+    assert any("LLM prompt context" in message for message in info_messages)
+    assert any("九成新办公椅" in message for message in info_messages)
+    assert any("1500" in message for message in info_messages)
+    assert any("item_id: item-1" in message for message in info_messages)
 
 
 class SlowLLM:
