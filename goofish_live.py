@@ -331,6 +331,28 @@ class XianyuLive:
                     f"item_id: {customer_message['item_id'] or '未知'}, "
                     f"message: {customer_message['send_message']}"
                 )
+
+                # 收到商品卡片时，直接缓存 title/price（无需调 HTTP）
+                item_id = customer_message["item_id"]
+                item_card = customer_message.get("item_card")
+                if item_id and item_card:
+                    cached = self.item_context_cache.get(item_id, {})
+                    item_context = {
+                        "item_id": item_id,
+                        "title": item_card.get("title", ""),
+                        "price": item_card.get("price", ""),
+                        "main_pic": item_card.get("main_pic", ""),
+                        "desc": "",
+                        "summary": f"商品ID: {item_id}" + (f", 标题: {item_card.get('title')}" if item_card.get("title") else ""),
+                    }
+                    # 合并：HTTP 数据优先，商品卡片数据兜底
+                    for key in ("title", "price", "main_pic", "desc"):
+                        if not item_context.get(key) and cached.get(key):
+                            item_context[key] = cached[key]
+                    self.item_context_cache[item_id] = item_context
+                    self.cid_item_id_cache[customer_message["cid"]] = item_id
+                    logger.info(f"[item_context] cid={customer_message['cid']}, item_id={item_id}, 来源=商品卡片, title={item_card.get('title', 'N/A')}")
+
                 await self._reply_to_customer(
                     websocket,
                     customer_message["cid"],
@@ -408,6 +430,7 @@ class XianyuLive:
             "message_block": message_block,
             "message_extension": message_extension,
             "content_type": content_type,
+            "item_card": self._extract_item_card(payload) if content_type == 7 else None,
         }
 
     def _preview_text(self, value, max_length=80):
@@ -581,6 +604,29 @@ class XianyuLive:
         except Exception:
             pass
 
+        return None
+
+    def _extract_item_card(self, payload):
+        """从商品卡片消息( contentType=7)中提取 title、price、pic"""
+        try:
+            message_block = payload.get("1", {})
+            item_card = message_block.get("10", {}).get("itemCard", {})
+            if not item_card:
+                return None
+            item = item_card.get("item", {})
+            if not item:
+                return None
+            title = item.get("title") or item.get("itemTitle") or ""
+            price = item.get("price") or item.get("salePrice") or ""
+            pic = item.get("mainPic") or item.get("picUrl") or item.get("image") or ""
+            if title or price:
+                return {
+                    "title": str(title).strip() if title else "",
+                    "price": str(price).strip() if price else "",
+                    "main_pic": str(pic).strip() if pic else "",
+                }
+        except Exception:
+            pass
         return None
 
     async def _store_message(self, cid, sender_user_id, role, content, item_id):
