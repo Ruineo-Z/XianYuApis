@@ -360,6 +360,7 @@ class XianyuLive:
                     customer_message["send_user_name"],
                     customer_message["send_message"],
                     customer_message["item_id"],
+                    item_hint=customer_message["send_message"],
                 )
             except Exception:
                 logger.exception("处理闲鱼消息失败")
@@ -604,6 +605,20 @@ class XianyuLive:
         except Exception:
             pass
 
+        # 兜底：从消息文本中的商品链接解析 itemId（如 https://www.goofish.com/item/xxx）
+        try:
+            message_block = payload.get("1", {})
+            extension = message_block.get("10", {})
+            reminder_content = extension.get("reminderContent", "")
+            for segment in str(reminder_content).split():
+                if "/item/" in segment:
+                    part = segment.split("/item/")[-1]
+                    item_id = part.strip("/?&：\u4e00-\u9fff（）()，。！？;：")
+                    if item_id and item_id.isdigit() and len(item_id) >= 10:
+                        return item_id
+        except Exception:
+            pass
+
         return None
 
     def _extract_item_card(self, payload):
@@ -772,9 +787,22 @@ class XianyuLive:
             logger.info(f"[item_context] cid={cid}, item_id={resolved_item_id}, HTTP成功, title={item_context.get('title', 'N/A')}")
         return item_context
 
-    async def _reply_to_customer(self, websocket, cid, sender_user_id, sender_user_name, send_message, item_id):
+    async def _reply_to_customer(self, websocket, cid, sender_user_id, sender_user_name, send_message, item_id, item_hint=None):
         user_saved = await self._store_message(cid, sender_user_id, "user", send_message, item_id)
         item_context = await self._load_item_context(cid, item_id)
+        # 当 item_context 为空但有 item_hint 时，用 hint 构建兜底上下文
+        if item_context is None and item_hint:
+            item_hint_clean = item_hint.strip()
+            if item_hint_clean.startswith("[链接]"):
+                item_hint_clean = item_hint_clean[4:]
+            item_context = {
+                "item_id": item_id or "",
+                "title": "",
+                "price": "",
+                "main_pic": "",
+                "desc": "",
+                "summary": f"商品ID: {item_id}, 商品信息: {item_hint_clean}" if item_id else f"商品信息: {item_hint_clean}",
+            }
         history = await self._load_history(sender_user_id, cid=cid)
         prior_history = history[:-1] if user_saved and history else history
 
