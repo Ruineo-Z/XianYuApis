@@ -202,8 +202,30 @@ class ReplyAgent:
 
     def _is_hotel_catalog_request(self, current_message):
         normalized = (current_message or "").replace(" ", "")
-        if "酒店" not in normalized:
+        if not normalized:
             return False
+
+        if any(
+            keyword in normalized
+            for keyword in (
+                "房型",
+                "户型",
+                "设施",
+                "位置",
+                "地铁",
+                "景点",
+                "早餐",
+                "停车",
+                "价格",
+                "多少钱",
+                "便宜",
+                "优惠",
+                "入住",
+                "退房",
+            )
+        ):
+            return False
+
         return any(
             keyword in normalized
             for keyword in (
@@ -215,6 +237,7 @@ class ReplyAgent:
                 "现有",
                 "可订",
                 "几家",
+                "有吗",
             )
         )
 

@@ -322,17 +322,16 @@ class XianyuLive:
             customer_message = self._parse_customer_message_event(sync_event, message_fields)
             event_summary = self._format_sync_event_summary(sync_event, message_fields)
             if customer_message is None:
-                logger.info(f"sync event ignored: {event_summary}, handled=False")
+                logger.debug(f"sync event ignored: {event_summary}, handled=False")
                 continue
 
             try:
                 is_link_preview = customer_message.get("_is_link_preview", False)
                 display_name = customer_message["send_user_name"] or customer_message["send_user_id"]
-                logger.info(f"sync event handled: {event_summary}, handled=True")
                 logger.info(
-                    f"user: {display_name}, cid: {customer_message['cid']}, "
-                    f"item_id: {customer_message['item_id'] or '未知'}, "
-                    f"message: {customer_message['send_message']}"
+                    f"[message] received user={display_name}, cid={customer_message['cid']}, "
+                    f"item_id={customer_message['item_id'] or '未知'}, "
+                    f"text={self._preview_text(customer_message['send_message'])}"
                 )
 
                 # 收到商品卡片/链接预览时，缓存商品上下文（无需调 HTTP）
@@ -504,7 +503,7 @@ class XianyuLive:
         # contentType=7 链接预览消息：提取 item_id 和商品信息，但不走 AI 自动回复
         # contentType=1 文字消息：走完整 AI 回复流程
         content_type = message_fields.get("content_type")
-        logger.info(f"[parse] contentType={content_type}, objectType={message_fields.get('object_type')}")
+        logger.debug(f"[parse] contentType={content_type}, objectType={message_fields.get('object_type')}")
 
         message_block = message_fields["message_block"]
         message_extension = message_fields["message_extension"]
@@ -548,7 +547,7 @@ class XianyuLive:
 
         send_user_id_raw = send_user_id
         send_message_raw = send_message
-        logger.info(
+        logger.debug(
             f"[parse] reminderContent type={type(send_message).__name__}, "
             f"value={repr(send_message)[:200] if send_message else 'None'}, "
             f"reminderType={message_extension.get('reminderType')}"
@@ -806,7 +805,7 @@ class XianyuLive:
             return cached_context
 
         if not allow_http_lookup:
-            logger.info(f"[item_context] cid={cid}, item_id={resolved_item_id}, 默认禁用HTTP查询，跳过商品详情拉取")
+            logger.debug(f"[item_context] cid={cid}, item_id={resolved_item_id}, 默认禁用HTTP查询，跳过商品详情拉取")
             return None
 
         logger.info(f"[item_context] cid={cid}, item_id={resolved_item_id}, 来源=HTTP查询")
@@ -856,6 +855,10 @@ class XianyuLive:
         history = await self._load_history(sender_user_id, cid=cid)
         prior_history = history[:-1] if user_saved and history else history
 
+        logger.info(
+            f"[llm] start cid={cid}, user={sender_user_name or sender_user_id}, "
+            f"item_id={item_id or '未知'}, text={self._preview_text(send_message)}"
+        )
         reply = await self.reply_agent.generate_reply(
             cid=cid,
             sender_user_id=sender_user_id,
@@ -865,6 +868,7 @@ class XianyuLive:
             item_id=item_id,
             item_context=item_context,
         )
+        logger.info(f"[llm] output cid={cid}, text={self._preview_text(reply)}")
 
         await self.send_msg(websocket, cid, sender_user_id, make_text(reply))
         await self._store_message(cid, sender_user_id, "assistant", reply, item_id)

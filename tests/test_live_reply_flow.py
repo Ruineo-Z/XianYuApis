@@ -191,8 +191,9 @@ def test_handle_message_processes_message_sync_event(monkeypatch):
         ("user", "这个还能便宜吗？"),
         ("assistant", "可以，我帮你看一下。"),
     ]
-    assert any("handled=True" in message for message in info_messages)
-    assert any("user: 小王" in message for message in info_messages)
+    assert any("[message] received" in message and "text=这个还能便宜吗？" in message for message in info_messages)
+    assert any("[llm] start" in message for message in info_messages)
+    assert any("[llm] output" in message and "可以，我帮你看一下。" in message for message in info_messages)
 
 
 def test_handle_message_skips_system_reminder_message(monkeypatch):
@@ -233,8 +234,7 @@ def test_handle_message_skips_system_reminder_message(monkeypatch):
 
     assert websocket_events == []
     assert live.message_repository.events == []
-    assert any("handled=False" in message for message in info_messages)
-    assert any("senderUserType=2" in message for message in info_messages)
+    assert info_messages == []
 
 
 def test_handle_message_processes_customer_message_even_if_text_looks_like_system_copy(monkeypatch):
@@ -282,8 +282,9 @@ def test_handle_message_processes_customer_message_even_if_text_looks_like_syste
         ("user", "小主回来啦，AI回复已暂停"),
         ("assistant", "可以，我帮你看一下。"),
     ]
-    assert any("handled=True" in message for message in info_messages)
-    assert any("senderUserType=0" in message for message in info_messages)
+    assert any("[message] received" in message and "text=小主回来啦，AI回复已暂停" in message for message in info_messages)
+    assert any("[llm] start" in message for message in info_messages)
+    assert any("[llm] output" in message and "可以，我帮你看一下。" in message for message in info_messages)
 
 
 def test_parse_customer_message_event_uses_session_item_id(monkeypatch):

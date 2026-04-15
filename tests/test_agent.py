@@ -212,6 +212,98 @@ def test_reply_agent_uses_hotel_tool_for_catalog_questions():
     assert "编码：" not in reply
 
 
+def test_reply_agent_uses_hotel_tool_for_implicit_catalog_question():
+    hotel_repository = RecordingHotelRepository(
+        [
+            HotelRecord(
+                id=1,
+                brand="hyatt",
+                hotel_code="syxrs",
+                name="三亚天丽湾凯悦酒店",
+                entry_url="https://example.com/1",
+                enabled=True,
+                config_json={},
+            ),
+        ]
+    )
+    agent = ReplyAgent(llm=None, hotel_repository=hotel_repository)
+
+    reply = asyncio.run(
+        agent.generate_reply(
+            cid="cid-1",
+            sender_user_id="user-1",
+            current_message="你有哪些呢",
+            history=[],
+            sender_user_name="小王",
+        )
+    )
+
+    assert hotel_repository.calls == [(True, None)]
+    assert "三亚天丽湾凯悦酒店" in reply
+
+
+def test_reply_agent_uses_hotel_tool_for_city_catalog_question():
+    hotel_repository = RecordingHotelRepository(
+        [
+            HotelRecord(
+                id=1,
+                brand="hyatt",
+                hotel_code="syxrs",
+                name="三亚天丽湾凯悦酒店",
+                entry_url="https://example.com/1",
+                enabled=True,
+                config_json={},
+            ),
+        ]
+    )
+    agent = ReplyAgent(llm=None, hotel_repository=hotel_repository)
+
+    reply = asyncio.run(
+        agent.generate_reply(
+            cid="cid-1",
+            sender_user_id="user-1",
+            current_message="三亚的有吗",
+            history=[],
+            sender_user_name="小王",
+        )
+    )
+
+    assert hotel_repository.calls == [(True, None)]
+    assert "三亚天丽湾凯悦酒店" in reply
+
+
+def test_reply_agent_keeps_facility_question_on_llm_path():
+    llm = RecordingLLM("有泳池和早餐，我可以继续帮你介绍。")
+    hotel_repository = RecordingHotelRepository(
+        [
+            HotelRecord(
+                id=1,
+                brand="hyatt",
+                hotel_code="syxrs",
+                name="三亚天丽湾凯悦酒店",
+                entry_url="https://example.com/1",
+                enabled=True,
+                config_json={},
+            ),
+        ]
+    )
+    agent = ReplyAgent(llm=llm, hotel_repository=hotel_repository)
+
+    reply = asyncio.run(
+        agent.generate_reply(
+            cid="cid-1",
+            sender_user_id="user-1",
+            current_message="这个酒店有哪些设施？",
+            history=[],
+            sender_user_name="小王",
+        )
+    )
+
+    assert reply == "有泳池和早餐，我可以继续帮你介绍。"
+    assert hotel_repository.calls == []
+    assert llm.received_messages is not None
+
+
 def test_reply_agent_includes_hotel_catalog_error_in_prompt():
     llm = RecordingLLM("我这边查询酒店信息时出了点问题，可以帮你转人工继续看看。")
     hotel_repository = FailingHotelRepository(RuntimeError("db down"))
