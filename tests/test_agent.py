@@ -174,12 +174,22 @@ class RecordingHotelRepository:
     def __init__(self, hotels):
         self.hotels = hotels
         self.calls = []
+        self.find_calls = []
         self.room_calls = []
         self.rooms = []
 
     def list_hotels(self, enabled_only=True, limit=None):
         self.calls.append((enabled_only, limit))
         return self.hotels
+
+    def find_hotels(self, hotel_name=None, enabled_only=True, limit=None):
+        self.find_calls.append((hotel_name, enabled_only, limit))
+        if not hotel_name:
+            return self.hotels[: limit or None]
+        filtered = [hotel for hotel in self.hotels if hotel_name in hotel.name]
+        if limit is not None:
+            filtered = filtered[:limit]
+        return filtered
 
     def list_room_prices(
         self,
@@ -338,7 +348,17 @@ def test_reply_agent_keeps_facility_question_on_llm_path():
 
 
 def test_reply_agent_includes_hotel_catalog_error_in_prompt():
-    llm = RecordingLLM("我这边查询酒店信息时出了点问题，可以帮你转人工继续看看。")
+    llm = ToolCallingLLM(
+        tool_calls=[
+            {
+                "name": "query_hotels",
+                "args": {},
+                "id": "call_hotel_error",
+                "type": "tool_call",
+            }
+        ],
+        final_reply="我这边查询酒店信息时出了点问题，可以帮你转人工继续看看。",
+    )
     hotel_repository = FailingHotelRepository(RuntimeError("db down"))
     agent = ReplyAgent(llm=llm, hotel_repository=hotel_repository)
 
@@ -354,9 +374,9 @@ def test_reply_agent_includes_hotel_catalog_error_in_prompt():
 
     assert reply == "我这边查询酒店信息时出了点问题，可以帮你转人工继续看看。"
     assert hotel_repository.calls == [(True, None)]
-    assert llm.received_messages is not None
-    assert "酒店目录查询结果：失败" in llm.received_messages[0].content
-    assert "请直接告知用户当前查询失败" in llm.received_messages[0].content
+    tool_messages = [message for message in llm.invocations[1] if isinstance(message, ToolMessage)]
+    assert len(tool_messages) == 1
+    assert "酒店目录查询失败" in tool_messages[0].content
 
 
 def test_reply_agent_returns_catalog_failure_message_without_llm():
@@ -471,13 +491,142 @@ def test_reply_agent_uses_room_query_tool_via_langchain_function_call():
 
     assert reply == "有一间更符合你需求的是三亚天丽湾凯悦酒店的豪华海景房，价格 580 元。"
     assert llm.bound_tools is not None
+    assert "query_hotels" in llm.bound_tools
     assert "query_room_prices" in llm.bound_tools
     assert llm.bind_kwargs == {"parallel_tool_calls": False}
     assert hotel_repository.room_calls == [("凯悦", "2026-04-17", "2026-04-18", True)]
     assert len(llm.invocations) == 2
     assert "当前日期" in llm.invocations[0][0].content
-    assert "YYYY-MM-DD" in llm.invocations[0][0].content
+    assert "YYYY-MM-DD" in llm.bound_tools["query_room_prices"].description
     tool_messages = [message for message in llm.invocations[1] if isinstance(message, ToolMessage)]
     assert len(tool_messages) == 1
     assert "豪华海景房（1张大床）" in tool_messages[0].content
     assert "适合偏好海景的情侣入住" in tool_messages[0].content
+
+
+def test_reply_agent_uses_hotel_catalog_tool_via_langchain_function_call():
+    hotel_repository = RecordingHotelRepository(
+        [
+            HotelRecord(
+                id=1,
+                brand="hyatt",
+                hotel_code="syxrs",
+                name="三亚天丽湾凯悦酒店",
+                entry_url="https://example.com/1",
+                enabled=True,
+                config_json={},
+            ),
+            HotelRecord(
+                id=2,
+                brand="hyatt",
+                hotel_code="syxgh",
+                name="三亚海棠湾君悦酒店",
+                entry_url="https://example.com/2",
+                enabled=True,
+                config_json={},
+            ),
+        ]
+    )
+    llm = ToolCallingLLM(
+        tool_calls=[
+            {
+                "name": "query_hotels",
+                "args": {},
+                "id": "call_hotel_1",
+                "type": "tool_call",
+            }
+        ],
+        final_reply="目前可订酒店有 2 家：三亚天丽湾凯悦酒店、三亚海棠湾君悦酒店。",
+    )
+    agent = ReplyAgent(llm=llm, hotel_repository=hotel_repository)
+
+    reply = asyncio.run(
+        agent.generate_reply(
+            cid="cid-1",
+            sender_user_id="user-1",
+            current_message="你们有哪些酒店可以订？",
+            history=[],
+            sender_user_name="小王",
+        )
+    )
+
+    assert reply == "目前可订酒店有 2 家：三亚天丽湾凯悦酒店、三亚海棠湾君悦酒店。"
+    assert llm.bound_tools is not None
+    assert "query_hotels" in llm.bound_tools
+    assert "酒店列表" in llm.bound_tools["query_hotels"].description
+    assert hotel_repository.calls == [(True, None)]
+    assert hotel_repository.room_calls == []
+    assert len(llm.invocations) == 2
+    tool_messages = [message for message in llm.invocations[1] if isinstance(message, ToolMessage)]
+    assert len(tool_messages) == 1
+    assert "三亚天丽湾凯悦酒店" in tool_messages[0].content
+    assert "三亚海棠湾君悦酒店" in tool_messages[0].content
+
+
+def test_reply_agent_uses_room_query_tool_for_generic_have_question():
+    hotel_repository = RecordingHotelRepository([])
+    llm = ToolCallingLLM(
+        tool_calls=[
+            {
+                "name": "query_room_prices",
+                "args": {
+                    "hotel_name": None,
+                    "checkin_date": "2026-04-17",
+                    "checkout_date": "2026-04-18",
+                },
+                "id": "call_room_2",
+                "type": "tool_call",
+            }
+        ],
+        final_reply="我先帮你查房型。",
+    )
+    agent = ReplyAgent(llm=llm, hotel_repository=hotel_repository)
+
+    asyncio.run(
+        agent.generate_reply(
+            cid="cid-1",
+            sender_user_id="user-1",
+            current_message="海景房有吗？",
+            history=[],
+            sender_user_name="小王",
+        )
+    )
+
+    assert hotel_repository.room_calls == [(None, "2026-04-17", "2026-04-18", True)]
+    assert hotel_repository.calls == []
+
+
+def test_reply_agent_validates_room_query_dates_before_repository_call():
+    hotel_repository = RecordingHotelRepository([])
+    llm = ToolCallingLLM(
+        tool_calls=[
+            {
+                "name": "query_room_prices",
+                "args": {
+                    "hotel_name": None,
+                    "checkin_date": "2026-04-18",
+                    "checkout_date": "2026-04-17",
+                },
+                "id": "call_room_invalid",
+                "type": "tool_call",
+            }
+        ],
+        final_reply="请确认入住和离店日期。",
+    )
+    agent = ReplyAgent(llm=llm, hotel_repository=hotel_repository)
+
+    reply = asyncio.run(
+        agent.generate_reply(
+            cid="cid-1",
+            sender_user_id="user-1",
+            current_message="我4月18号入住，17号退房",
+            history=[],
+            sender_user_name="小王",
+        )
+    )
+
+    assert reply == "请确认入住和离店日期。"
+    assert hotel_repository.room_calls == []
+    tool_messages = [message for message in llm.invocations[1] if isinstance(message, ToolMessage)]
+    assert len(tool_messages) == 1
+    assert "离店日期必须晚于入住日期" in tool_messages[0].content

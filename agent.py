@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import asyncio
 import json
-from datetime import datetime
+from datetime import date
+import re
 from typing import Dict, List, Optional, Sequence
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
@@ -10,7 +11,7 @@ from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
 from langchain_core.tools import tool
 from langchain_openai import ChatOpenAI
 from loguru import logger
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 
 from storage.hotels import HotelRepository, HotelRecord, RoomPriceRecord
 from storage.messages import MessageRecord
@@ -49,6 +50,29 @@ class RoomPriceQueryInput(BaseModel):
     )
     checkout_date: str = Field(
         description="离店日期，必须是 YYYY-MM-DD 格式的绝对日期。",
+    )
+
+    @field_validator("checkin_date", "checkout_date")
+    @classmethod
+    def validate_iso_date(cls, value: str) -> str:
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value or ""):
+            raise ValueError("日期必须使用 YYYY-MM-DD 格式。")
+        try:
+            return date.fromisoformat(value).isoformat()
+        except ValueError as exc:
+            raise ValueError("日期必须是有效的 YYYY-MM-DD 格式。") from exc
+
+    @model_validator(mode="after")
+    def validate_date_range(self):
+        if date.fromisoformat(self.checkout_date) <= date.fromisoformat(self.checkin_date):
+            raise ValueError("离店日期必须晚于入住日期。")
+        return self
+
+
+class HotelCatalogQueryInput(BaseModel):
+    hotel_name: Optional[str] = Field(
+        default=None,
+        description="可选的酒店名称、品牌或关键词。留空表示查询完整酒店列表；有值时表示按这个关键词过滤或辅助识别酒店。",
     )
 
 
@@ -178,19 +202,11 @@ class ReplyAgent:
         if not tool_calling_enabled:
             return ""
 
-        current_date = datetime.now().date().isoformat()
+        current_date = date.today().isoformat()
         return (
-            "\n\n工具使用规则："
+            "\n\n运行时上下文："
             f"\n- 当前日期：{current_date}"
-            "\n- 当用户询问房型、房价、海景房、亲子房、住一晚多少钱、某家酒店有什么房间等问题时，可以使用房间查询工具。"
-            "\n- 调用房间查询工具前，你要先把相对日期换算成绝对日期。"
-            "\n- 调用工具时，日期参数必须使用 YYYY-MM-DD 格式。"
-            "\n- 如果用户给了入住日期和住几晚，你要先推导出离店日期。"
-            "\n- 如果用户给了离店日期和住几晚，你要先反推出入住日期。"
-            "\n- 只有在 checkin_date 和 checkout_date 都能确定时，才能调用房间查询工具。"
-            "\n- 如果日期无法确定，就直接追问用户，不要编造日期，也不要调用工具。"
-            "\n- 房间查询支持跨酒店；如果用户没指定酒店，可以把 hotel_name 留空。"
-            "\n- 收到工具结果后，要结合 room_name、price、description 和用户的自然语言需求给出推荐。"
+            "\n- 如果用户提到今天、明天、后天、住一晚、住几晚等相对时间，请先换算成绝对日期，再调用工具。"
         )
 
     def _can_use_tool_calling(self) -> bool:
@@ -320,13 +336,61 @@ class ReplyAgent:
         if self.hotel_repository is None:
             return [], {}
 
+        @tool(args_schema=HotelCatalogQueryInput)
+        def query_hotels(hotel_name: Optional[str] = None) -> dict:
+            """查询内部数据库中的酒店列表。用户想知道有哪些酒店、可订酒店列表，或需要根据关键词定位某家酒店时使用这个工具；不要用它查询房型或房价。"""
+            logger.info(f"[tool:hotel_catalog] start hotel_name={hotel_name!r}")
+            logger.info("[tool:hotel_catalog] execute query_hotels(hotel_name=...)")
+            try:
+                if hotel_name:
+                    hotels = self.hotel_repository.find_hotels(
+                        hotel_name=hotel_name,
+                        enabled_only=True,
+                        limit=None,
+                    )
+                else:
+                    hotels = self.hotel_repository.list_hotels(enabled_only=True, limit=None)
+            except Exception as exc:
+                logger.warning(f"[tool:hotel_catalog] failed hotel_name={hotel_name!r}, error={exc}")
+                return {
+                    "status": "error",
+                    "message": "酒店目录查询失败，请稍后重试或建议人工协助。",
+                    "hotel_name": hotel_name,
+                }
+
+            if not hotels:
+                logger.info(f"[tool:hotel_catalog] empty hotel_name={hotel_name!r}")
+                return {
+                    "status": "empty",
+                    "message": "未查询到符合条件的酒店。",
+                    "hotel_name": hotel_name,
+                    "results": [],
+                }
+
+            logger.info(
+                f"[tool:hotel_catalog] success hotels={len(hotels)} "
+                f"sample_names={[hotel.name for hotel in hotels[:5]]}"
+            )
+            return {
+                "status": "ok",
+                "hotel_name": hotel_name,
+                "hotel_count": len(hotels),
+                "results": [
+                    {
+                        "hotel_id": hotel.id,
+                        "hotel_name": hotel.name,
+                    }
+                    for hotel in hotels
+                ],
+            }
+
         @tool(args_schema=RoomPriceQueryInput)
         def query_room_prices(
             hotel_name: Optional[str] = None,
             checkin_date: str = "",
             checkout_date: str = "",
         ) -> dict:
-            """Query room prices for a given stay. Use absolute dates only."""
+            """查询内部数据库中的房型和价格。用户询问房型、房价、海景房、亲子房、住一晚多少钱、某家酒店有什么房间时使用这个工具。调用前必须先把相对日期换算为 YYYY-MM-DD；hotel_name 可留空以支持跨酒店查询。"""
             logger.info(
                 "[tool:room_query] start "
                 f"hotel_name={hotel_name!r}, checkin_date={checkin_date}, checkout_date={checkout_date}"
@@ -385,7 +449,7 @@ class ReplyAgent:
                 "results": grouped_results,
             }
 
-        tools = [query_room_prices]
+        tools = [query_hotels, query_room_prices]
         return tools, {tool_obj.name: tool_obj for tool_obj in tools}
 
     def _group_room_results(self, rooms: Sequence[RoomPriceRecord]) -> List[dict]:
@@ -448,6 +512,25 @@ class ReplyAgent:
                 continue
             try:
                 tool_result = await asyncio.to_thread(tool_obj.invoke, tool_call)
+            except ValidationError:
+                logger.warning(f"Tool validation failed for {tool_name}")
+                message = "工具参数不合法，请重试。"
+                if tool_name == "query_room_prices":
+                    message = (
+                        "房间查询参数不合法：日期必须使用 YYYY-MM-DD 格式，且离店日期必须晚于入住日期。"
+                        " 如果日期还不明确，请先向用户确认。"
+                    )
+                tool_result = ToolMessage(
+                    content=json.dumps(
+                        {
+                            "status": "invalid_input",
+                            "message": message,
+                        },
+                        ensure_ascii=False,
+                    ),
+                    name=tool_name,
+                    tool_call_id=tool_call.get("id", ""),
+                )
             except Exception as exc:
                 logger.warning(f"Tool execution failed for {tool_name}: {exc}")
                 tool_result = ToolMessage(
@@ -512,14 +595,12 @@ class ReplyAgent:
         if not current_message:
             return self._fallback_reply(sender_user_name)
 
-        hotel_catalog_reply, hotel_catalog_error = await self._maybe_answer_hotel_catalog(current_message)
-        if hotel_catalog_reply is not None:
-            return hotel_catalog_reply
-
-        if hotel_catalog_error is not None and self.llm is None:
-            return self._fallback_hotel_catalog_failure_reply()
-
         if self.llm is None:
+            hotel_catalog_reply, hotel_catalog_error = await self._maybe_answer_hotel_catalog(current_message)
+            if hotel_catalog_reply is not None:
+                return hotel_catalog_reply
+            if hotel_catalog_error is not None:
+                return self._fallback_hotel_catalog_failure_reply()
             return self._fallback_reply(sender_user_name)
 
         tool_calling_enabled = self._can_use_tool_calling()
@@ -529,7 +610,7 @@ class ReplyAgent:
             sender_user_name,
             item_id,
             item_context=item_context,
-            hotel_catalog_error=hotel_catalog_error,
+            hotel_catalog_error=None,
             tool_calling_enabled=tool_calling_enabled,
         )
         prompt_messages = prompt.format_messages(
