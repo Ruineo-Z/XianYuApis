@@ -1,4 +1,4 @@
-from storage.hotels import HotelRepository, RoomPriceRecord
+from storage.hotels import HotelRepository, InvalidRoomQueryError, RoomPriceRecord
 import pytest
 
 
@@ -367,7 +367,7 @@ def test_hotel_repository_rejects_empty_stay_ranges():
         )
     )
 
-    with pytest.raises(ValueError, match="离店日期必须晚于入住日期"):
+    with pytest.raises(InvalidRoomQueryError, match="离店日期必须晚于入住日期"):
         repo.list_room_prices(
             hotel_name="凯悦",
             checkin_date="2026-04-15",

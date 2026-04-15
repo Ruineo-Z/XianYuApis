@@ -10,6 +10,10 @@ from supabase import Client, create_client
 from utils.goofish_utils import get_optional_env
 
 
+class InvalidRoomQueryError(ValueError):
+    pass
+
+
 @dataclass
 class HotelRecord:
     id: int
@@ -208,7 +212,7 @@ class HotelRepository:
         checkin = date.fromisoformat(checkin_date)
         checkout = date.fromisoformat(checkout_date)
         if checkout <= checkin:
-            raise ValueError("离店日期必须晚于入住日期。")
+            raise InvalidRoomQueryError("离店日期必须晚于入住日期。")
 
     def _iter_nightly_ranges(self, checkin_date: str, checkout_date: str) -> List[Tuple[str, str]]:
         start = date.fromisoformat(checkin_date)

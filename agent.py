@@ -13,7 +13,7 @@ from langchain_openai import ChatOpenAI
 from loguru import logger
 from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 
-from storage.hotels import HotelRepository, HotelRecord, RoomPriceRecord
+from storage.hotels import HotelRepository, HotelRecord, InvalidRoomQueryError, RoomPriceRecord
 from storage.messages import MessageRecord
 from utils.goofish_utils import get_optional_env
 
@@ -406,7 +406,7 @@ class ReplyAgent:
                     checkin_date=checkin_date,
                     checkout_date=checkout_date,
                 )
-            except ValueError as exc:
+            except InvalidRoomQueryError as exc:
                 logger.warning(
                     "[tool:room_query] invalid_input "
                     f"hotel_name={hotel_name!r}, checkin_date={checkin_date}, "

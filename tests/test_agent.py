@@ -6,7 +6,7 @@ import agent as agent_module
 from agent import ReplyAgent
 from langchain_core.messages import AIMessage, ToolMessage
 from storage.messages import MessageRecord
-from storage.hotels import HotelRecord, RoomPriceRecord
+from storage.hotels import HotelRecord, InvalidRoomQueryError, RoomPriceRecord
 
 
 class RecordingLLM:
@@ -221,7 +221,19 @@ class RoomValidationErrorHotelRepository(RecordingHotelRepository):
         enabled_only=True,
     ):
         self.room_calls.append((hotel_name, checkin_date, checkout_date, enabled_only))
-        raise ValueError("离店日期必须晚于入住日期。")
+        raise InvalidRoomQueryError("离店日期必须晚于入住日期。")
+
+
+class RoomBackendValueErrorHotelRepository(RecordingHotelRepository):
+    def list_room_prices(
+        self,
+        hotel_name=None,
+        checkin_date=None,
+        checkout_date=None,
+        enabled_only=True,
+    ):
+        self.room_calls.append((hotel_name, checkin_date, checkout_date, enabled_only))
+        raise ValueError("price parse failed")
 
 
 def test_reply_agent_uses_hotel_tool_for_catalog_questions():
@@ -718,3 +730,40 @@ def test_reply_agent_translates_repository_value_error_to_tool_invalid_input():
     assert len(tool_messages) == 1
     assert '"status": "invalid_input"' in tool_messages[0].content
     assert "离店日期必须晚于入住日期" in tool_messages[0].content
+
+
+def test_reply_agent_treats_generic_repository_value_error_as_tool_error():
+    hotel_repository = RoomBackendValueErrorHotelRepository([])
+    llm = ToolCallingLLM(
+        tool_calls=[
+            {
+                "name": "query_room_prices",
+                "args": {
+                    "hotel_name": "凯悦",
+                    "checkin_date": "2026-04-17",
+                    "checkout_date": "2026-04-18",
+                },
+                "id": "call_room_repo_backend_error",
+                "type": "tool_call",
+            }
+        ],
+        final_reply="系统稍后再试。",
+    )
+    agent = ReplyAgent(llm=llm, hotel_repository=hotel_repository)
+
+    reply = asyncio.run(
+        agent.generate_reply(
+            cid="cid-1",
+            sender_user_id="user-1",
+            current_message="我想查房型",
+            history=[],
+            sender_user_name="小王",
+        )
+    )
+
+    assert reply == "系统稍后再试。"
+    assert hotel_repository.room_calls == [("凯悦", "2026-04-17", "2026-04-18", True)]
+    tool_messages = [message for message in llm.invocations[1] if isinstance(message, ToolMessage)]
+    assert len(tool_messages) == 1
+    assert '"status": "error"' in tool_messages[0].content
+    assert "房间查询失败" in tool_messages[0].content
