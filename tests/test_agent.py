@@ -630,3 +630,39 @@ def test_reply_agent_validates_room_query_dates_before_repository_call():
     tool_messages = [message for message in llm.invocations[1] if isinstance(message, ToolMessage)]
     assert len(tool_messages) == 1
     assert "离店日期必须晚于入住日期" in tool_messages[0].content
+
+
+def test_reply_agent_rejects_malformed_room_query_dates_before_repository_call():
+    hotel_repository = RecordingHotelRepository([])
+    llm = ToolCallingLLM(
+        tool_calls=[
+            {
+                "name": "query_room_prices",
+                "args": {
+                    "hotel_name": None,
+                    "checkin_date": "2026/04/17",
+                    "checkout_date": "2026-04-18",
+                },
+                "id": "call_room_bad_format",
+                "type": "tool_call",
+            }
+        ],
+        final_reply="请确认入住日期格式。",
+    )
+    agent = ReplyAgent(llm=llm, hotel_repository=hotel_repository)
+
+    reply = asyncio.run(
+        agent.generate_reply(
+            cid="cid-1",
+            sender_user_id="user-1",
+            current_message="我想 2026/04/17 入住一晚",
+            history=[],
+            sender_user_name="小王",
+        )
+    )
+
+    assert reply == "请确认入住日期格式。"
+    assert hotel_repository.room_calls == []
+    tool_messages = [message for message in llm.invocations[1] if isinstance(message, ToolMessage)]
+    assert len(tool_messages) == 1
+    assert "YYYY-MM-DD" in tool_messages[0].content
