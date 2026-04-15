@@ -3,6 +3,7 @@ import json
 import asyncio
 import threading
 import time
+import sys
 
 from loguru import logger
 import websockets
@@ -12,8 +13,15 @@ from storage.hotels import HotelRepository
 from storage.messages import MessageRepository
 
 from utils.goofish_utils import generate_mid, generate_uuid, trans_cookies, generate_device_id, decrypt, \
-    get_session_cookies_str, load_env_file, get_required_env
+    get_session_cookies_str, load_env_file, get_required_env, get_optional_env
 from message import Message, make_text, make_image
+
+
+def configure_logging(level=None, sink=None):
+    resolved_level = (level or get_optional_env("LOG_LEVEL", "INFO")).upper()
+    logger.remove()
+    logger.add(sink or sys.stderr, level=resolved_level)
+    return resolved_level
 
 
 class XianyuLive:
@@ -876,6 +884,7 @@ class XianyuLive:
 
 if __name__ == '__main__':
     load_env_file()
+    configure_logging()
     cookies_str = get_required_env("XIANYU_COOKIES")
     xianyuLive = XianyuLive(cookies_str)
 

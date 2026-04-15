@@ -1,4 +1,5 @@
 import asyncio
+import io
 import json
 
 import pytest
@@ -355,3 +356,18 @@ def test_reply_to_customer_does_not_fetch_item_context_over_http_by_default(monk
     assert live.xianyu.requested_item_ids == []
     assert live.reply_agent.last_kwargs is not None
     assert live.reply_agent.last_kwargs["item_context"] is None
+
+
+def test_configure_logging_hides_debug_by_default(monkeypatch):
+    output = io.StringIO()
+
+    monkeypatch.delenv("LOG_LEVEL", raising=False)
+
+    goofish_live.configure_logging(sink=output)
+    goofish_live.logger.debug("debug-hidden")
+    goofish_live.logger.info("info-visible")
+
+    rendered = output.getvalue()
+
+    assert "info-visible" in rendered
+    assert "debug-hidden" not in rendered
