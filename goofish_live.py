@@ -793,7 +793,7 @@ class XianyuLive:
             "summary": "\n".join(summary_lines),
         }
 
-    async def _load_item_context(self, cid, item_id):
+    async def _load_item_context(self, cid, item_id, allow_http_lookup=False):
         resolved_item_id = self._resolve_item_id(cid, item_id)
         if not resolved_item_id:
             logger.info(f"[item_context] cid={cid}, item_id=未解析到，跳过商品上下文")
@@ -804,6 +804,10 @@ class XianyuLive:
             self.cid_item_id_cache[cid] = resolved_item_id
             logger.info(f"[item_context] cid={cid}, item_id={resolved_item_id}, 来源=缓存, title={cached_context.get('title', 'N/A')}")
             return cached_context
+
+        if not allow_http_lookup:
+            logger.info(f"[item_context] cid={cid}, item_id={resolved_item_id}, 默认禁用HTTP查询，跳过商品详情拉取")
+            return None
 
         logger.info(f"[item_context] cid={cid}, item_id={resolved_item_id}, 来源=HTTP查询")
         item_info = None
@@ -835,7 +839,7 @@ class XianyuLive:
 
     async def _reply_to_customer(self, websocket, cid, sender_user_id, sender_user_name, send_message, item_id, item_hint=None):
         user_saved = await self._store_message(cid, sender_user_id, "user", send_message, item_id)
-        item_context = await self._load_item_context(cid, item_id)
+        item_context = await self._load_item_context(cid, item_id, allow_http_lookup=False)
         # 当 item_context 为空但有 item_hint 时，用 hint 构建兜底上下文
         if item_context is None and item_hint:
             item_hint_clean = item_hint.strip()

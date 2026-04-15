@@ -192,6 +192,14 @@ class ReplyAgent:
             return f"你好，{sender_user_name}，我先帮你看一下。"
         return "你好，我先帮你看一下。"
 
+    def _preview_log_text(self, text, max_length=200):
+        if text is None:
+            return ""
+        preview = str(text).replace("\n", " ").strip()
+        if len(preview) > max_length:
+            return preview[:max_length] + "..."
+        return preview
+
     def _is_hotel_catalog_request(self, current_message):
         normalized = (current_message or "").replace(" ", "")
         if "酒店" not in normalized:
@@ -216,15 +224,7 @@ class ReplyAgent:
 
         lines = []
         for index, hotel in enumerate(hotels, start=1):
-            parts = [hotel.name]
-            meta = []
-            if hotel.brand:
-                meta.append(f"品牌：{hotel.brand}")
-            if hotel.hotel_code:
-                meta.append(f"编码：{hotel.hotel_code}")
-            if meta:
-                parts.append("（" + "，".join(meta) + "）")
-            lines.append(f"{index}. {''.join(parts)}")
+            lines.append(f"{index}. {hotel.name}")
 
         return f"目前可订酒店有 {len(hotels)} 家：{'；'.join(lines)}。如果你想看某一家，我可以继续帮你查房型和价格。"
 
@@ -235,14 +235,23 @@ class ReplyAgent:
         if self.hotel_repository is None or not self._is_hotel_catalog_request(current_message):
             return None, None
 
+        logger.info(f"[tool:hotel_catalog] start query={current_message!r}")
+        logger.info("[tool:hotel_catalog] execute list_hotels(enabled_only=True, limit=None)")
         try:
             hotels = await asyncio.to_thread(self.hotel_repository.list_hotels, True, None)
         except Exception as exc:
-            logger.warning(f"hotel catalog tool failed: query={current_message!r}, error={exc}")
+            logger.warning(f"[tool:hotel_catalog] failed query={current_message!r}, error={exc}")
             return None, "酒店目录查询失败"
 
-        logger.info(f"hotel catalog tool matched: query={current_message!r}, hotels={len(hotels)}")
-        return self._format_hotel_catalog_reply(hotels), None
+        reply = self._format_hotel_catalog_reply(hotels)
+        hotel_names = [hotel.name for hotel in hotels[:5]]
+        logger.info(
+            f"[tool:hotel_catalog] success hotels={len(hotels)} sample_names={hotel_names}"
+        )
+        logger.info(
+            f"[tool:hotel_catalog] reply_preview={self._preview_log_text(reply)}"
+        )
+        return reply, None
 
     def _coerce_text(self, content):
         if isinstance(content, str):

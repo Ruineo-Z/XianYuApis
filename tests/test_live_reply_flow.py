@@ -323,7 +323,7 @@ def test_parse_customer_message_event_uses_session_item_id(monkeypatch):
     assert parsed["item_id"] == "item-1"
 
 
-def test_reply_to_customer_injects_item_context(monkeypatch):
+def test_reply_to_customer_does_not_fetch_item_context_over_http_by_default(monkeypatch):
     live = make_live()
     live.xianyu = FakeXianyuApis(
         {
@@ -351,7 +351,6 @@ def test_reply_to_customer_injects_item_context(monkeypatch):
         )
     )
 
-    assert live.xianyu.requested_item_ids == ["item-1"]
+    assert live.xianyu.requested_item_ids == []
     assert live.reply_agent.last_kwargs is not None
-    assert live.reply_agent.last_kwargs["item_context"]["title"] == "九成新办公椅"
-    assert live.reply_agent.last_kwargs["item_context"]["price"] == "1500"
+    assert live.reply_agent.last_kwargs["item_context"] is None

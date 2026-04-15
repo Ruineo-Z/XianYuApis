@@ -208,6 +208,8 @@ def test_reply_agent_uses_hotel_tool_for_catalog_questions():
     assert "三亚天丽湾凯悦酒店" in reply
     assert "三亚海棠湾君悦酒店" in reply
     assert "目前可订酒店有 2 家" in reply
+    assert "品牌：" not in reply
+    assert "编码：" not in reply
 
 
 def test_reply_agent_includes_hotel_catalog_error_in_prompt():
@@ -249,3 +251,40 @@ def test_reply_agent_returns_catalog_failure_message_without_llm():
     assert hotel_repository.calls == [(True, None)]
     assert "查询酒店信息时出了点问题" in reply
     assert "人工" in reply
+
+
+def test_reply_agent_logs_hotel_catalog_tool_execution(monkeypatch):
+    hotel_repository = RecordingHotelRepository(
+        [
+            HotelRecord(
+                id=1,
+                brand="hyatt",
+                hotel_code="syxrs",
+                name="三亚天丽湾凯悦酒店",
+                entry_url="https://example.com/1",
+                enabled=True,
+                config_json={},
+            ),
+        ]
+    )
+    agent = ReplyAgent(llm=None, hotel_repository=hotel_repository)
+    info_messages = []
+    monkeypatch.setattr(agent_module.logger, "info", lambda message: info_messages.append(message))
+
+    reply = asyncio.run(
+        agent.generate_reply(
+            cid="cid-1",
+            sender_user_id="user-1",
+            current_message="你们有哪些酒店可以订？",
+            history=[],
+            sender_user_name="小王",
+        )
+    )
+
+    assert "三亚天丽湾凯悦酒店" in reply
+    assert any("[tool:hotel_catalog] start" in message for message in info_messages)
+    assert any("[tool:hotel_catalog] success" in message and "hotels=1" in message for message in info_messages)
+    assert any(
+        "[tool:hotel_catalog] reply_preview" in message and "目前可订酒店有 1 家" in message
+        for message in info_messages
+    )
