@@ -391,7 +391,7 @@ class ReplyAgent:
             checkin_date: str = "",
             checkout_date: str = "",
         ) -> dict:
-            """查询内部数据库中的房型和价格。用户询问房型、房价、海景房、亲子房、住一晚多少钱、某家酒店有什么房间时使用这个工具。调用前必须先把相对日期换算为 YYYY-MM-DD；hotel_name 可留空以支持跨酒店查询。"""
+            """查询内部数据库中的房型和价格。用户询问房型、房价、海景房、亲子房、住一晚多少钱、某家酒店有什么房间时使用这个工具。结果里的 total_price 表示整段入住总价，nightly_prices 表示逐晚价格。调用前必须先把相对日期换算为 YYYY-MM-DD；hotel_name 可留空以支持跨酒店查询。"""
             logger.info(
                 "[tool:room_query] start "
                 f"hotel_name={hotel_name!r}, checkin_date={checkin_date}, checkout_date={checkout_date}"
@@ -470,6 +470,9 @@ class ReplyAgent:
                     "room_code": room.room_code,
                     "room_name": room.room_name,
                     "price": room.price,
+                    "total_price": room.price,
+                    "night_count": room.night_count,
+                    "nightly_prices": room.nightly_prices,
                     "currency": room.currency,
                     "description": room.description,
                 }

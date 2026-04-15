@@ -460,6 +460,7 @@ def test_reply_agent_uses_room_query_tool_via_langchain_function_call():
             description="适合偏好海景的情侣入住",
             snapshot_id=84,
             fetched_at="2026-04-11T13:35:19+00:00",
+            nightly_prices=[580.0],
         )
     ]
     llm = ToolCallingLLM(
@@ -502,6 +503,8 @@ def test_reply_agent_uses_room_query_tool_via_langchain_function_call():
     assert len(tool_messages) == 1
     assert "豪华海景房（1张大床）" in tool_messages[0].content
     assert "适合偏好海景的情侣入住" in tool_messages[0].content
+    assert '"total_price": 580.0' in tool_messages[0].content
+    assert '"nightly_prices": [580.0]' in tool_messages[0].content
 
 
 def test_reply_agent_uses_hotel_catalog_tool_via_langchain_function_call():

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import date, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
 from loguru import logger
@@ -31,6 +32,8 @@ class RoomPriceRecord:
     description: Optional[str]
     snapshot_id: int
     fetched_at: Optional[str]
+    night_count: int = 1
+    nightly_prices: List[float] = field(default_factory=list)
 
 
 class HotelRepository:
@@ -112,7 +115,111 @@ class HotelRepository:
 
         hotels_by_id = {hotel.id: hotel for hotel in hotels}
         hotel_ids = list(hotels_by_id.keys())
+        descriptions = self._load_room_descriptions(hotel_ids)
 
+        nightly_room_maps: List[Dict[Tuple[int, str], Dict[str, Any]]] = []
+        for nightly_checkin, nightly_checkout in self._iter_nightly_ranges(checkin_date, checkout_date):
+            latest_snapshots = self._load_latest_snapshots(hotel_ids, nightly_checkin, nightly_checkout)
+            if not latest_snapshots:
+                return []
+
+            snapshot_ids = [int(row.get("id") or 0) for row in latest_snapshots.values() if row.get("id")]
+            if not snapshot_ids:
+                return []
+
+            room_rows = self._load_room_rows(snapshot_ids)
+            if not room_rows:
+                return []
+
+            snapshot_to_hotel: Dict[int, Tuple[int, Optional[str]]] = {
+                int(snapshot.get("id") or 0): (
+                    int(snapshot.get("hotel_id") or 0),
+                    snapshot.get("fetched_at"),
+                )
+                for snapshot in latest_snapshots.values()
+                if snapshot.get("id")
+            }
+            nightly_rooms: Dict[Tuple[int, str], Dict[str, Any]] = {}
+            for row in room_rows:
+                snapshot_id = int(row.get("snapshot_id") or 0)
+                hotel_id, fetched_at = snapshot_to_hotel.get(snapshot_id, (0, None))
+                hotel = hotels_by_id.get(hotel_id)
+                room_name = row.get("source_room_name") or ""
+                if hotel is None or not room_name:
+                    continue
+                room_code = row.get("source_room_code")
+                room_key = room_code or f"name:{room_name}"
+                key = (hotel_id, room_key)
+                if key in nightly_rooms:
+                    continue
+                nightly_rooms[key] = {
+                    "hotel_id": hotel_id,
+                    "hotel_name": hotel.name,
+                    "room_code": room_code,
+                    "room_name": room_name,
+                    "price": float(row.get("price") or 0),
+                    "currency": row.get("currency"),
+                    "description": descriptions.get((hotel_id, room_code)),
+                    "snapshot_id": snapshot_id,
+                    "fetched_at": fetched_at,
+                }
+            if not nightly_rooms:
+                return []
+            nightly_room_maps.append(nightly_rooms)
+
+        common_keys = set(nightly_room_maps[0].keys())
+        for nightly_rooms in nightly_room_maps[1:]:
+            common_keys &= set(nightly_rooms.keys())
+        if not common_keys:
+            return []
+
+        results: List[RoomPriceRecord] = []
+        for key in common_keys:
+            matched_nights = [nightly_rooms[key] for nightly_rooms in nightly_room_maps]
+            latest_entry = matched_nights[0]
+            for entry in matched_nights[1:]:
+                if (entry.get("fetched_at") or "", entry.get("snapshot_id") or 0) > (
+                    latest_entry.get("fetched_at") or "",
+                    latest_entry.get("snapshot_id") or 0,
+                ):
+                    latest_entry = entry
+            first_entry = matched_nights[0]
+            results.append(
+                RoomPriceRecord(
+                    hotel_id=first_entry["hotel_id"],
+                    hotel_name=first_entry["hotel_name"],
+                    room_code=first_entry["room_code"],
+                    room_name=first_entry["room_name"],
+                    price=sum(entry["price"] for entry in matched_nights),
+                    currency=first_entry["currency"],
+                    description=first_entry["description"],
+                    snapshot_id=latest_entry["snapshot_id"],
+                    fetched_at=latest_entry["fetched_at"],
+                    night_count=len(matched_nights),
+                    nightly_prices=[entry["price"] for entry in matched_nights],
+                )
+            )
+
+        results.sort(key=lambda room: (room.hotel_id, room.price, room.room_name))
+        return results
+
+    def _iter_nightly_ranges(self, checkin_date: str, checkout_date: str) -> List[Tuple[str, str]]:
+        start = date.fromisoformat(checkin_date)
+        end = date.fromisoformat(checkout_date)
+        ranges: List[Tuple[str, str]] = []
+        current = start
+        while current < end:
+            next_day = current + timedelta(days=1)
+            ranges.append((current.isoformat(), next_day.isoformat()))
+            current = next_day
+        return ranges
+
+    def _load_latest_snapshots(
+        self,
+        hotel_ids: List[int],
+        checkin_date: str,
+        checkout_date: str,
+    ) -> Dict[int, Dict[str, Any]]:
         snapshot_rows = list(
             getattr(
                 self.client.table("price_snapshots")
@@ -129,9 +236,6 @@ class HotelRepository:
             )
             or []
         )
-        if not snapshot_rows:
-            return []
-
         latest_snapshots: Dict[int, Dict[str, Any]] = {}
         for row in snapshot_rows:
             hotel_id = int(row.get("hotel_id") or 0)
@@ -144,12 +248,10 @@ class HotelRepository:
                 existing.get("id") or 0,
             ):
                 latest_snapshots[hotel_id] = row
+        return latest_snapshots
 
-        snapshot_ids = [int(row.get("id") or 0) for row in latest_snapshots.values() if row.get("id")]
-        if not snapshot_ids:
-            return []
-
-        room_rows = list(
+    def _load_room_rows(self, snapshot_ids: List[int]) -> List[Dict[str, Any]]:
+        return list(
             getattr(
                 self.client.table("snapshot_room_prices")
                 .select("id,snapshot_id,source_room_code,source_room_name,price,currency")
@@ -162,45 +264,6 @@ class HotelRepository:
             )
             or []
         )
-        if not room_rows:
-            return []
-
-        descriptions = self._load_room_descriptions(hotel_ids)
-        snapshot_to_hotel: Dict[int, Tuple[int, Optional[str]]] = {
-            int(snapshot.get("id") or 0): (
-                int(snapshot.get("hotel_id") or 0),
-                snapshot.get("fetched_at"),
-            )
-            for snapshot in latest_snapshots.values()
-            if snapshot.get("id")
-        }
-
-        results: List[RoomPriceRecord] = []
-        for row in room_rows:
-            snapshot_id = int(row.get("snapshot_id") or 0)
-            hotel_id, fetched_at = snapshot_to_hotel.get(snapshot_id, (0, None))
-            hotel = hotels_by_id.get(hotel_id)
-            room_name = row.get("source_room_name") or ""
-            if hotel is None or not room_name:
-                continue
-            room_code = row.get("source_room_code")
-            description = descriptions.get((hotel_id, room_code))
-            results.append(
-                RoomPriceRecord(
-                    hotel_id=hotel_id,
-                    hotel_name=hotel.name,
-                    room_code=room_code,
-                    room_name=room_name,
-                    price=float(row.get("price") or 0),
-                    currency=row.get("currency"),
-                    description=description,
-                    snapshot_id=snapshot_id,
-                    fetched_at=fetched_at,
-                )
-            )
-
-        results.sort(key=lambda room: (room.hotel_id, room.price, room.room_name))
-        return results
 
     def _load_room_descriptions(self, hotel_ids: List[int]) -> Dict[Tuple[int, Optional[str]], Optional[str]]:
         if not hotel_ids:

@@ -233,6 +233,7 @@ def test_hotel_repository_lists_room_prices_with_descriptions():
             description=None,
             snapshot_id=84,
             fetched_at="2026-04-11T13:35:19+00:00",
+            nightly_prices=[504.0],
         ),
         RoomPriceRecord(
             hotel_id=3,
@@ -244,5 +245,103 @@ def test_hotel_repository_lists_room_prices_with_descriptions():
             description="适合偏好海景的情侣入住",
             snapshot_id=84,
             fetched_at="2026-04-11T13:35:19+00:00",
+            nightly_prices=[580.0],
+        ),
+    ]
+
+
+def test_hotel_repository_aggregates_multi_night_room_prices_from_single_night_snapshots():
+    repo = HotelRepository(
+        FakeMultiTableSupabaseClient(
+            {
+                "hotels": [
+                    {
+                        "id": 3,
+                        "brand": "hyatt",
+                        "hotel_code": "syxrs",
+                        "name": "三亚天丽湾凯悦酒店",
+                        "entry_url": "https://example.com/1",
+                        "enabled": True,
+                        "config_json": {},
+                    }
+                ],
+                "price_snapshots": [
+                    {
+                        "id": 84,
+                        "hotel_id": 3,
+                        "checkin_date": "2026-04-15",
+                        "checkout_date": "2026-04-16",
+                        "fetched_at": "2026-04-11T13:35:19+00:00",
+                        "status": "available",
+                    },
+                    {
+                        "id": 85,
+                        "hotel_id": 3,
+                        "checkin_date": "2026-04-16",
+                        "checkout_date": "2026-04-17",
+                        "fetched_at": "2026-04-11T13:36:19+00:00",
+                        "status": "available",
+                    },
+                ],
+                "snapshot_room_prices": [
+                    {
+                        "id": 1,
+                        "snapshot_id": 84,
+                        "source_room_code": "KING",
+                        "source_room_name": "园景房（1张大床）",
+                        "price": 504,
+                        "currency": "CNY",
+                    },
+                    {
+                        "id": 2,
+                        "snapshot_id": 84,
+                        "source_room_code": "SEA",
+                        "source_room_name": "豪华海景房（1张大床）",
+                        "price": 580,
+                        "currency": "CNY",
+                    },
+                    {
+                        "id": 3,
+                        "snapshot_id": 85,
+                        "source_room_code": "KING",
+                        "source_room_name": "园景房（1张大床）",
+                        "price": 520,
+                        "currency": "CNY",
+                    },
+                ],
+                "hotel_base_room_rules": [
+                    {
+                        "id": 1,
+                        "hotel_id": 3,
+                        "source_room_code": "KING",
+                        "source_room_name": "园景房（1张大床）",
+                        "description": "适合预算优先的入住需求",
+                        "priority": 10,
+                        "enabled": True,
+                    }
+                ],
+            }
+        )
+    )
+
+    rooms = repo.list_room_prices(
+        hotel_name="凯悦",
+        checkin_date="2026-04-15",
+        checkout_date="2026-04-17",
+    )
+
+    assert rooms == [
+        RoomPriceRecord(
+            hotel_id=3,
+            hotel_name="三亚天丽湾凯悦酒店",
+            room_code="KING",
+            room_name="园景房（1张大床）",
+            price=1024.0,
+            currency="CNY",
+            description="适合预算优先的入住需求",
+            snapshot_id=85,
+            fetched_at="2026-04-11T13:36:19+00:00",
+            night_count=2,
+            nightly_prices=[504.0, 520.0],
         ),
     ]
