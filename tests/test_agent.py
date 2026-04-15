@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import agent as agent_module
 from agent import ReplyAgent
 from storage.messages import MessageRecord
+from storage.hotels import HotelRecord
 
 
 class RecordingLLM:
@@ -146,3 +147,54 @@ def test_reply_agent_times_out_and_falls_back():
 
     assert reply == "你好，小王，我先帮你看一下。"
     assert elapsed < 0.1
+
+
+class RecordingHotelRepository:
+    def __init__(self, hotels):
+        self.hotels = hotels
+        self.calls = []
+
+    def list_hotels(self, enabled_only=True, limit=10):
+        self.calls.append((enabled_only, limit))
+        return self.hotels
+
+
+def test_reply_agent_uses_hotel_tool_for_catalog_questions():
+    hotel_repository = RecordingHotelRepository(
+        [
+            HotelRecord(
+                id=1,
+                brand="hyatt",
+                hotel_code="syxrs",
+                name="三亚天丽湾凯悦酒店",
+                entry_url="https://example.com/1",
+                enabled=True,
+                config_json={},
+            ),
+            HotelRecord(
+                id=2,
+                brand="hyatt",
+                hotel_code="syxgh",
+                name="三亚海棠湾君悦酒店",
+                entry_url="https://example.com/2",
+                enabled=True,
+                config_json={},
+            ),
+        ]
+    )
+    agent = ReplyAgent(llm=None, hotel_repository=hotel_repository)
+
+    reply = asyncio.run(
+        agent.generate_reply(
+            cid="cid-1",
+            sender_user_id="user-1",
+            current_message="你们有哪些酒店可以订？",
+            history=[],
+            sender_user_name="小王",
+        )
+    )
+
+    assert hotel_repository.calls == [(True, 10)]
+    assert "三亚天丽湾凯悦酒店" in reply
+    assert "三亚海棠湾君悦酒店" in reply
+    assert "目前可订酒店有 2 家" in reply

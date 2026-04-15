@@ -8,6 +8,7 @@ from loguru import logger
 import websockets
 from agent import ReplyAgent
 from goofish_apis import XianyuApis
+from storage.hotels import HotelRepository
 from storage.messages import MessageRepository
 
 from utils.goofish_utils import generate_mid, generate_uuid, trans_cookies, generate_device_id, decrypt, \
@@ -28,7 +29,8 @@ class XianyuLive:
         self.xianyu = XianyuApis(self.cookies, self.device_id)
         self.ws = None
         self.message_repository = MessageRepository.from_env()
-        self.reply_agent = ReplyAgent.from_env()
+        self.hotel_repository = HotelRepository.from_env()
+        self.reply_agent = ReplyAgent.from_env(hotel_repository=self.hotel_repository)
         self.history_limit = 12
         self.item_context_cache = {}
         self.cid_item_id_cache = {}
