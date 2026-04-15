@@ -149,7 +149,24 @@ class ReplyAgent:
 
         return "\n\n商品信息：\n" + "\n".join(lines)
 
-    def _build_prompt(self, cid, sender_user_id, sender_user_name, item_id, item_context=None):
+    def _format_hotel_catalog_context(self, hotel_catalog_error=None):
+        if not hotel_catalog_error:
+            return ""
+        return (
+            "\n\n酒店目录查询结果：失败"
+            "\n原因：当前无法读取酒店目录数据。"
+            "\n请直接告知用户当前查询失败，可以稍后重试；如果用户着急，可以建议人工继续协助。"
+        )
+
+    def _build_prompt(
+        self,
+        cid,
+        sender_user_id,
+        sender_user_name,
+        item_id,
+        item_context=None,
+        hotel_catalog_error=None,
+    ):
         user_name = sender_user_name or sender_user_id or "用户"
         item_label = item_id or "未知"
         system_prompt = (
@@ -160,6 +177,7 @@ class ReplyAgent:
             + f"\n对方昵称: {user_name}"
             + f"\nitem_id: {item_label}"
             + self._format_item_context(item_context)
+            + self._format_hotel_catalog_context(hotel_catalog_error)
         )
         return ChatPromptTemplate.from_messages(
             [
@@ -210,13 +228,21 @@ class ReplyAgent:
 
         return f"目前可订酒店有 {len(hotels)} 家：{'；'.join(lines)}。如果你想看某一家，我可以继续帮你查房型和价格。"
 
+    def _fallback_hotel_catalog_failure_reply(self):
+        return "我这边查询酒店信息时出了点问题，暂时没法帮你查到酒店目录。如果你着急，我可以建议人工继续协助你。"
+
     async def _maybe_answer_hotel_catalog(self, current_message):
         if self.hotel_repository is None or not self._is_hotel_catalog_request(current_message):
-            return None
+            return None, None
 
-        hotels = await asyncio.to_thread(self.hotel_repository.list_hotels, True, 10)
+        try:
+            hotels = await asyncio.to_thread(self.hotel_repository.list_hotels, True, None)
+        except Exception as exc:
+            logger.warning(f"hotel catalog tool failed: query={current_message!r}, error={exc}")
+            return None, "酒店目录查询失败"
+
         logger.info(f"hotel catalog tool matched: query={current_message!r}, hotels={len(hotels)}")
-        return self._format_hotel_catalog_reply(hotels)
+        return self._format_hotel_catalog_reply(hotels), None
 
     def _coerce_text(self, content):
         if isinstance(content, str):
@@ -259,14 +285,24 @@ class ReplyAgent:
         if not current_message:
             return self._fallback_reply(sender_user_name)
 
-        hotel_catalog_reply = await self._maybe_answer_hotel_catalog(current_message)
+        hotel_catalog_reply, hotel_catalog_error = await self._maybe_answer_hotel_catalog(current_message)
         if hotel_catalog_reply is not None:
             return hotel_catalog_reply
+
+        if hotel_catalog_error is not None and self.llm is None:
+            return self._fallback_hotel_catalog_failure_reply()
 
         if self.llm is None:
             return self._fallback_reply(sender_user_name)
 
-        prompt = self._build_prompt(cid, sender_user_id, sender_user_name, item_id, item_context=item_context)
+        prompt = self._build_prompt(
+            cid,
+            sender_user_id,
+            sender_user_name,
+            item_id,
+            item_context=item_context,
+            hotel_catalog_error=hotel_catalog_error,
+        )
         prompt_messages = prompt.format_messages(
             history=self._history_to_messages(history),
             input=current_message,

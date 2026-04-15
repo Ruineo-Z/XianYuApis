@@ -94,6 +94,8 @@ cp .env.example .env
 
 `supabase/schema.sql` 里已经给了最小建表 SQL，把它在 Supabase SQL editor 里执行一次即可。
 
+酒店目录查询依赖 `hotels` 表，但这张表不是由当前仓库维护，而是由另一个爬虫项目持续同步；本项目只读，不负责建表和写入。
+
 默认示例配置是 DeepSeek 的 OpenAI 兼容接口，`base_url` 填 `https://api.deepseek.com`，`model` 填 `deepseek-chat`。
 
 如果这些变量没配，项目也能启动，只是会退化成无记忆的安全兜底回复。

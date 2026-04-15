@@ -156,6 +156,11 @@ def test_handle_message_processes_message_sync_event(monkeypatch):
     payload = {
         "1": {
             "2": "cid-1@goofish",
+            "6": {
+                "3": {
+                    "4": 1,
+                }
+            },
             "10": {
                 "reminderTitle": "小王",
                 "senderUserId": "user-1",
@@ -241,6 +246,11 @@ def test_handle_message_processes_customer_message_even_if_text_looks_like_syste
     payload = {
         "1": {
             "2": "cid-1@goofish",
+            "6": {
+                "3": {
+                    "4": 1,
+                }
+            },
             "10": {
                 "reminderTitle": "x***5",
                 "senderUserId": "user-1",
@@ -282,6 +292,11 @@ def test_parse_customer_message_event_uses_session_item_id(monkeypatch):
     payload = {
         "1": {
             "2": "cid-1@goofish",
+            "6": {
+                "3": {
+                    "4": 1,
+                }
+            },
             "10": {
                 "reminderTitle": "小王",
                 "senderUserId": "user-1",

@@ -85,3 +85,25 @@ def test_hotel_repository_lists_enabled_hotels_in_order():
 
     assert [hotel.id for hotel in hotels] == [1, 3]
     assert [hotel.name for hotel in hotels] == ["三亚海棠湾柏悦酒店", "三亚天丽湾凯悦酒店"]
+
+
+def test_hotel_repository_lists_all_enabled_hotels_by_default():
+    rows = [
+        {
+            "id": index,
+            "brand": "hyatt",
+            "hotel_code": f"hotel-{index}",
+            "name": f"酒店{index}",
+            "entry_url": f"https://example.com/{index}",
+            "enabled": True,
+            "config_json": {},
+        }
+        for index in range(1, 13)
+    ]
+    repo = HotelRepository(FakeSupabaseClient(rows))
+
+    hotels = repo.list_hotels()
+
+    assert len(hotels) == 12
+    assert hotels[0].name == "酒店1"
+    assert hotels[-1].name == "酒店12"

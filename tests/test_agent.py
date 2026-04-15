@@ -154,9 +154,19 @@ class RecordingHotelRepository:
         self.hotels = hotels
         self.calls = []
 
-    def list_hotels(self, enabled_only=True, limit=10):
+    def list_hotels(self, enabled_only=True, limit=None):
         self.calls.append((enabled_only, limit))
         return self.hotels
+
+
+class FailingHotelRepository:
+    def __init__(self, error):
+        self.error = error
+        self.calls = []
+
+    def list_hotels(self, enabled_only=True, limit=None):
+        self.calls.append((enabled_only, limit))
+        raise self.error
 
 
 def test_reply_agent_uses_hotel_tool_for_catalog_questions():
@@ -194,7 +204,48 @@ def test_reply_agent_uses_hotel_tool_for_catalog_questions():
         )
     )
 
-    assert hotel_repository.calls == [(True, 10)]
+    assert hotel_repository.calls == [(True, None)]
     assert "三亚天丽湾凯悦酒店" in reply
     assert "三亚海棠湾君悦酒店" in reply
     assert "目前可订酒店有 2 家" in reply
+
+
+def test_reply_agent_includes_hotel_catalog_error_in_prompt():
+    llm = RecordingLLM("我这边查询酒店信息时出了点问题，可以帮你转人工继续看看。")
+    hotel_repository = FailingHotelRepository(RuntimeError("db down"))
+    agent = ReplyAgent(llm=llm, hotel_repository=hotel_repository)
+
+    reply = asyncio.run(
+        agent.generate_reply(
+            cid="cid-1",
+            sender_user_id="user-1",
+            current_message="你们有哪些酒店可以订？",
+            history=[],
+            sender_user_name="小王",
+        )
+    )
+
+    assert reply == "我这边查询酒店信息时出了点问题，可以帮你转人工继续看看。"
+    assert hotel_repository.calls == [(True, None)]
+    assert llm.received_messages is not None
+    assert "酒店目录查询结果：失败" in llm.received_messages[0].content
+    assert "请直接告知用户当前查询失败" in llm.received_messages[0].content
+
+
+def test_reply_agent_returns_catalog_failure_message_without_llm():
+    hotel_repository = FailingHotelRepository(RuntimeError("db down"))
+    agent = ReplyAgent(llm=None, hotel_repository=hotel_repository)
+
+    reply = asyncio.run(
+        agent.generate_reply(
+            cid="cid-1",
+            sender_user_id="user-1",
+            current_message="你们有哪些酒店可以订？",
+            history=[],
+            sender_user_name="小王",
+        )
+    )
+
+    assert hotel_repository.calls == [(True, None)]
+    assert "查询酒店信息时出了点问题" in reply
+    assert "人工" in reply

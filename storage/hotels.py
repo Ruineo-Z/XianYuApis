@@ -40,13 +40,16 @@ class HotelRepository:
 
         return cls(client)
 
-    def list_hotels(self, enabled_only: bool = True, limit: int = 10) -> List[HotelRecord]:
+    def list_hotels(self, enabled_only: bool = True, limit: Optional[int] = None) -> List[HotelRecord]:
         query = self.client.table("hotels").select(
             "id,brand,hotel_code,name,entry_url,enabled,config_json"
         )
         if enabled_only:
             query = query.eq("enabled", True)
-        response = query.order("id").limit(limit).execute()
+        query = query.order("id")
+        if limit is not None:
+            query = query.limit(limit)
+        response = query.execute()
         rows = list(getattr(response, "data", []) or [])
         rows.sort(key=lambda row: row.get("id") or 0)
         return [
