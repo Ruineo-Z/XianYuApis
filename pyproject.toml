@@ -9,6 +9,7 @@ description = "Goofish/Xianyu API wrapper for message automation and item publis
 requires-python = ">=3.9"
 dependencies = [
     "blackboxprotobuf",
+    "httpx[socks]",
     "langchain-core",
     "langchain-openai",
     "loguru",
