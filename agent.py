@@ -2,14 +2,17 @@ from __future__ import annotations
 
 import asyncio
 import json
-from typing import List, Optional, Sequence
+from datetime import datetime
+from typing import Dict, List, Optional, Sequence
 
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
+from langchain_core.tools import tool
 from langchain_openai import ChatOpenAI
 from loguru import logger
+from pydantic import BaseModel, Field
 
-from storage.hotels import HotelRepository, HotelRecord
+from storage.hotels import HotelRepository, HotelRecord, RoomPriceRecord
 from storage.messages import MessageRecord
 from utils.goofish_utils import get_optional_env
 
@@ -34,6 +37,19 @@ SYSTEM_PROMPT = """你是闲鱼店铺的人工客服助手，专注于酒店订�
 - 设施：可以介绍房间面积、床位、是否有窗、独立卫浴等
 - 位置：可以介绍酒店周边交通、商圈、景点等
 """
+
+
+class RoomPriceQueryInput(BaseModel):
+    hotel_name: Optional[str] = Field(
+        default=None,
+        description="可选的酒店名称、品牌或关键词；留空表示允许跨酒店查询。",
+    )
+    checkin_date: str = Field(
+        description="入住日期，必须是 YYYY-MM-DD 格式的绝对日期。",
+    )
+    checkout_date: str = Field(
+        description="离店日期，必须是 YYYY-MM-DD 格式的绝对日期。",
+    )
 
 
 class ReplyAgent:
@@ -158,6 +174,28 @@ class ReplyAgent:
             "\n请直接告知用户当前查询失败，可以稍后重试；如果用户着急，可以建议人工继续协助。"
         )
 
+    def _format_tool_context(self, tool_calling_enabled: bool):
+        if not tool_calling_enabled:
+            return ""
+
+        current_date = datetime.now().date().isoformat()
+        return (
+            "\n\n工具使用规则："
+            f"\n- 当前日期：{current_date}"
+            "\n- 当用户询问房型、房价、海景房、亲子房、住一晚多少钱、某家酒店有什么房间等问题时，可以使用房间查询工具。"
+            "\n- 调用房间查询工具前，你要先把相对日期换算成绝对日期。"
+            "\n- 调用工具时，日期参数必须使用 YYYY-MM-DD 格式。"
+            "\n- 如果用户给了入住日期和住几晚，你要先推导出离店日期。"
+            "\n- 如果用户给了离店日期和住几晚，你要先反推出入住日期。"
+            "\n- 只有在 checkin_date 和 checkout_date 都能确定时，才能调用房间查询工具。"
+            "\n- 如果日期无法确定，就直接追问用户，不要编造日期，也不要调用工具。"
+            "\n- 房间查询支持跨酒店；如果用户没指定酒店，可以把 hotel_name 留空。"
+            "\n- 收到工具结果后，要结合 room_name、price、description 和用户的自然语言需求给出推荐。"
+        )
+
+    def _can_use_tool_calling(self) -> bool:
+        return self.llm is not None and hasattr(self.llm, "bind_tools") and self.hotel_repository is not None
+
     def _build_prompt(
         self,
         cid,
@@ -166,6 +204,7 @@ class ReplyAgent:
         item_id,
         item_context=None,
         hotel_catalog_error=None,
+        tool_calling_enabled: bool = False,
     ):
         user_name = sender_user_name or sender_user_id or "用户"
         item_label = item_id or "未知"
@@ -178,6 +217,7 @@ class ReplyAgent:
             + f"\nitem_id: {item_label}"
             + self._format_item_context(item_context)
             + self._format_hotel_catalog_context(hotel_catalog_error)
+            + self._format_tool_context(tool_calling_enabled)
         )
         return ChatPromptTemplate.from_messages(
             [
@@ -276,6 +316,161 @@ class ReplyAgent:
         )
         return reply, None
 
+    def _build_tool_runtime(self):
+        if self.hotel_repository is None:
+            return [], {}
+
+        @tool(args_schema=RoomPriceQueryInput)
+        def query_room_prices(
+            hotel_name: Optional[str] = None,
+            checkin_date: str = "",
+            checkout_date: str = "",
+        ) -> dict:
+            """Query room prices for a given stay. Use absolute dates only."""
+            logger.info(
+                "[tool:room_query] start "
+                f"hotel_name={hotel_name!r}, checkin_date={checkin_date}, checkout_date={checkout_date}"
+            )
+            logger.info(
+                "[tool:room_query] execute "
+                "list_room_prices(hotel_name=..., checkin_date=..., checkout_date=...)"
+            )
+            try:
+                rooms = self.hotel_repository.list_room_prices(
+                    hotel_name=hotel_name,
+                    checkin_date=checkin_date,
+                    checkout_date=checkout_date,
+                )
+            except Exception as exc:
+                logger.warning(
+                    "[tool:room_query] failed "
+                    f"hotel_name={hotel_name!r}, checkin_date={checkin_date}, "
+                    f"checkout_date={checkout_date}, error={exc}"
+                )
+                return {
+                    "status": "error",
+                    "message": "房间查询失败，请稍后重试或建议人工协助。",
+                    "hotel_name": hotel_name,
+                    "checkin_date": checkin_date,
+                    "checkout_date": checkout_date,
+                }
+
+            if not rooms:
+                logger.info(
+                    "[tool:room_query] empty "
+                    f"hotel_name={hotel_name!r}, checkin_date={checkin_date}, checkout_date={checkout_date}"
+                )
+                return {
+                    "status": "empty",
+                    "message": "未查询到符合条件的房型。",
+                    "hotel_name": hotel_name,
+                    "checkin_date": checkin_date,
+                    "checkout_date": checkout_date,
+                    "results": [],
+                }
+
+            grouped_results = self._group_room_results(rooms)
+            logger.info(
+                "[tool:room_query] success "
+                f"hotels={len(grouped_results)}, rooms={len(rooms)}, "
+                f"sample_rooms={[room.room_name for room in rooms[:3]]}"
+            )
+            return {
+                "status": "ok",
+                "hotel_name": hotel_name,
+                "checkin_date": checkin_date,
+                "checkout_date": checkout_date,
+                "hotel_count": len(grouped_results),
+                "room_count": len(rooms),
+                "results": grouped_results,
+            }
+
+        tools = [query_room_prices]
+        return tools, {tool_obj.name: tool_obj for tool_obj in tools}
+
+    def _group_room_results(self, rooms: Sequence[RoomPriceRecord]) -> List[dict]:
+        grouped: Dict[int, dict] = {}
+        for room in rooms:
+            hotel_entry = grouped.setdefault(
+                room.hotel_id,
+                {
+                    "hotel_id": room.hotel_id,
+                    "hotel_name": room.hotel_name,
+                    "fetched_at": room.fetched_at,
+                    "rooms": [],
+                },
+            )
+            hotel_entry["rooms"].append(
+                {
+                    "room_code": room.room_code,
+                    "room_name": room.room_name,
+                    "price": room.price,
+                    "currency": room.currency,
+                    "description": room.description,
+                }
+            )
+        return list(grouped.values())
+
+    async def _invoke_with_tools(self, prompt_messages: List[BaseMessage], sender_user_name: Optional[str]):
+        tools, tools_by_name = self._build_tool_runtime()
+        if not tools:
+            return None
+
+        llm_with_tools = self.llm.bind_tools(tools, parallel_tool_calls=False)
+        first_response = await asyncio.wait_for(
+            llm_with_tools.ainvoke(prompt_messages),
+            timeout=self.timeout_seconds,
+        )
+        tool_calls = list(getattr(first_response, "tool_calls", []) or [])
+        if not tool_calls:
+            reply = self._coerce_text(getattr(first_response, "content", ""))
+            return reply or self._fallback_reply(sender_user_name)
+
+        tool_messages: List[ToolMessage] = []
+        for tool_call in tool_calls:
+            tool_name = tool_call.get("name")
+            tool_obj = tools_by_name.get(tool_name)
+            if tool_obj is None:
+                logger.warning(f"Unknown tool requested by model: {tool_name}")
+                tool_messages.append(
+                    ToolMessage(
+                        content=json.dumps(
+                            {
+                                "status": "error",
+                                "message": f"未知工具：{tool_name}",
+                            },
+                            ensure_ascii=False,
+                        ),
+                        name=tool_name or "unknown_tool",
+                        tool_call_id=tool_call.get("id", ""),
+                    )
+                )
+                continue
+            try:
+                tool_result = await asyncio.to_thread(tool_obj.invoke, tool_call)
+            except Exception as exc:
+                logger.warning(f"Tool execution failed for {tool_name}: {exc}")
+                tool_result = ToolMessage(
+                    content=json.dumps(
+                        {
+                            "status": "error",
+                            "message": f"{tool_name} 执行失败，请稍后重试。",
+                        },
+                        ensure_ascii=False,
+                    ),
+                    name=tool_name,
+                    tool_call_id=tool_call.get("id", ""),
+                )
+            tool_messages.append(tool_result)
+
+        final_messages = [*prompt_messages, first_response, *tool_messages]
+        final_response = await asyncio.wait_for(
+            llm_with_tools.ainvoke(final_messages),
+            timeout=self.timeout_seconds,
+        )
+        reply = self._coerce_text(getattr(final_response, "content", ""))
+        return reply or self._fallback_reply(sender_user_name)
+
     def _coerce_text(self, content):
         if isinstance(content, str):
             return content.strip()
@@ -327,6 +522,7 @@ class ReplyAgent:
         if self.llm is None:
             return self._fallback_reply(sender_user_name)
 
+        tool_calling_enabled = self._can_use_tool_calling()
         prompt = self._build_prompt(
             cid,
             sender_user_id,
@@ -334,6 +530,7 @@ class ReplyAgent:
             item_id,
             item_context=item_context,
             hotel_catalog_error=hotel_catalog_error,
+            tool_calling_enabled=tool_calling_enabled,
         )
         prompt_messages = prompt.format_messages(
             history=self._history_to_messages(history),
@@ -350,10 +547,13 @@ class ReplyAgent:
             logger.info("LLM prompt assembled:\n" + self._format_prompt_messages(prompt_messages))
 
         try:
-            response = await asyncio.wait_for(
-                self.llm.ainvoke(prompt_messages),
-                timeout=self.timeout_seconds,
-            )
+            if tool_calling_enabled:
+                reply = await self._invoke_with_tools(prompt_messages, sender_user_name)
+                if reply:
+                    return reply
+                return self._fallback_reply(sender_user_name)
+
+            response = await asyncio.wait_for(self.llm.ainvoke(prompt_messages), timeout=self.timeout_seconds)
         except TimeoutError:
             logger.warning(
                 f"LLM call timed out after {self.timeout_seconds} seconds, falling back to canned replies."

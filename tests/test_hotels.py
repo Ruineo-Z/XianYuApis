@@ -1,4 +1,4 @@
-from storage.hotels import HotelRepository
+from storage.hotels import HotelRepository, RoomPriceRecord
 
 
 class FakeResult:
@@ -44,6 +44,55 @@ class FakeSupabaseClient:
 
     def table(self, _name):
         return FakeTableQuery(self.rows)
+
+
+class FakeMultiTableQuery:
+    def __init__(self, rows):
+        self.rows = rows
+        self.filters = {}
+        self.in_filters = {}
+        self.orders = []
+        self.limit_value = None
+
+    def select(self, *_args, **_kwargs):
+        return self
+
+    def eq(self, key, value):
+        self.filters[key] = value
+        return self
+
+    def in_(self, key, values):
+        self.in_filters[key] = list(values)
+        return self
+
+    def order(self, key, desc=False):
+        self.orders.append((key, desc))
+        return self
+
+    def limit(self, value):
+        self.limit_value = value
+        return self
+
+    def execute(self):
+        data = [
+            row
+            for row in self.rows
+            if all(row.get(key) == value for key, value in self.filters.items())
+            and all(row.get(key) in values for key, values in self.in_filters.items())
+        ]
+        for key, desc in reversed(self.orders):
+            data = sorted(data, key=lambda row: row.get(key) or 0, reverse=desc)
+        if self.limit_value is not None:
+            data = data[: self.limit_value]
+        return FakeResult(data)
+
+
+class FakeMultiTableSupabaseClient:
+    def __init__(self, tables):
+        self.tables = tables
+
+    def table(self, name):
+        return FakeMultiTableQuery(self.tables.get(name, []))
 
 
 def test_hotel_repository_lists_enabled_hotels_in_order():
@@ -107,3 +156,93 @@ def test_hotel_repository_lists_all_enabled_hotels_by_default():
     assert len(hotels) == 12
     assert hotels[0].name == "酒店1"
     assert hotels[-1].name == "酒店12"
+
+
+def test_hotel_repository_lists_room_prices_with_descriptions():
+    repo = HotelRepository(
+        FakeMultiTableSupabaseClient(
+            {
+                "hotels": [
+                    {
+                        "id": 3,
+                        "brand": "hyatt",
+                        "hotel_code": "syxrs",
+                        "name": "三亚天丽湾凯悦酒店",
+                        "entry_url": "https://example.com/1",
+                        "enabled": True,
+                        "config_json": {},
+                    }
+                ],
+                "price_snapshots": [
+                    {
+                        "id": 84,
+                        "hotel_id": 3,
+                        "checkin_date": "2026-04-15",
+                        "checkout_date": "2026-04-16",
+                        "fetched_at": "2026-04-11T13:35:19+00:00",
+                        "status": "available",
+                    }
+                ],
+                "snapshot_room_prices": [
+                    {
+                        "id": 2,
+                        "snapshot_id": 84,
+                        "source_room_code": "1VDK",
+                        "source_room_name": "豪华海景房（1张大床）",
+                        "price": 580,
+                        "currency": "CNY",
+                    },
+                    {
+                        "id": 1,
+                        "snapshot_id": 84,
+                        "source_room_code": "KING",
+                        "source_room_name": "园景房（1张大床）",
+                        "price": 504,
+                        "currency": "CNY",
+                    },
+                ],
+                "hotel_base_room_rules": [
+                    {
+                        "id": 1,
+                        "hotel_id": 3,
+                        "source_room_code": "1VDK",
+                        "source_room_name": "豪华海景房（1张大床）",
+                        "description": "适合偏好海景的情侣入住",
+                        "priority": 10,
+                        "enabled": True,
+                    }
+                ],
+            }
+        )
+    )
+
+    rooms = repo.list_room_prices(
+        hotel_name="凯悦",
+        checkin_date="2026-04-15",
+        checkout_date="2026-04-16",
+    )
+
+    assert rooms == [
+        RoomPriceRecord(
+            hotel_id=3,
+            hotel_name="三亚天丽湾凯悦酒店",
+            room_code="KING",
+            room_name="园景房（1张大床）",
+            price=504.0,
+            currency="CNY",
+            description=None,
+            snapshot_id=84,
+            fetched_at="2026-04-11T13:35:19+00:00",
+        ),
+        RoomPriceRecord(
+            hotel_id=3,
+            hotel_name="三亚天丽湾凯悦酒店",
+            room_code="1VDK",
+            room_name="豪华海景房（1张大床）",
+            price=580.0,
+            currency="CNY",
+            description="适合偏好海景的情侣入住",
+            snapshot_id=84,
+            fetched_at="2026-04-11T13:35:19+00:00",
+        ),
+    ]
