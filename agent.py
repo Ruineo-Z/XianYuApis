@@ -6,6 +6,8 @@ from datetime import date
 import re
 from typing import Dict, List, Optional, Sequence
 
+from langchain.agents import create_agent
+from langchain.agents.middleware import wrap_tool_call
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
 from langchain_core.tools import tool
@@ -492,52 +494,39 @@ class ReplyAgent:
             )
         return list(grouped.values())
 
-    async def _invoke_with_tools(self, prompt_messages: List[BaseMessage], sender_user_name: Optional[str]):
-        tools, tools_by_name = self._build_tool_runtime()
-        if not tools:
-            return None
+    def _format_tool_validation_message(self, tool_name: str, exc: ValidationError) -> str:
+        if tool_name != "query_room_prices":
+            return "工具参数不合法，请重试。"
 
-        llm_with_tools = self.llm.bind_tools(tools, parallel_tool_calls=False)
-        first_response = await asyncio.wait_for(
-            llm_with_tools.ainvoke(prompt_messages),
-            timeout=self.timeout_seconds,
+        messages = []
+        for error in exc.errors():
+            message = str(error.get("msg", "")).replace("Value error, ", "").strip()
+            if message:
+                messages.append(message)
+
+        detail = "；".join(dict.fromkeys(messages))
+        if detail:
+            return f"房间查询参数不合法：{detail}"
+        return (
+            "房间查询参数不合法：日期必须使用 YYYY-MM-DD 格式，且离店日期必须晚于入住日期。"
+            " 如果日期还不明确，请先向用户确认。"
         )
-        tool_calls = list(getattr(first_response, "tool_calls", []) or [])
-        if not tool_calls:
-            reply = self._coerce_text(getattr(first_response, "content", ""))
-            return reply or self._fallback_reply(sender_user_name)
 
-        tool_messages: List[ToolMessage] = []
-        for tool_call in tool_calls:
-            tool_name = tool_call.get("name")
-            tool_obj = tools_by_name.get(tool_name)
-            if tool_obj is None:
-                logger.warning(f"Unknown tool requested by model: {tool_name}")
-                tool_messages.append(
-                    ToolMessage(
-                        content=json.dumps(
-                            {
-                                "status": "error",
-                                "message": f"未知工具：{tool_name}",
-                            },
-                            ensure_ascii=False,
-                        ),
-                        name=tool_name or "unknown_tool",
-                        tool_call_id=tool_call.get("id", ""),
-                    )
-                )
-                continue
+    def _build_tool_error_middleware(self):
+        @wrap_tool_call
+        async def handle_tool_errors(request, handler):
+            tool_call = request.tool_call or {}
+            tool_name = tool_call.get("name", "unknown_tool")
+            tool_call_id = tool_call.get("id", "")
+
             try:
-                tool_result = await asyncio.to_thread(tool_obj.invoke, tool_call)
-            except ValidationError:
-                logger.warning(f"Tool validation failed for {tool_name}")
-                message = "工具参数不合法，请重试。"
                 if tool_name == "query_room_prices":
-                    message = (
-                        "房间查询参数不合法：日期必须使用 YYYY-MM-DD 格式，且离店日期必须晚于入住日期。"
-                        " 如果日期还不明确，请先向用户确认。"
-                    )
-                tool_result = ToolMessage(
+                    RoomPriceQueryInput.model_validate(tool_call.get("args", {}))
+                return await handler(request)
+            except ValidationError as exc:
+                logger.warning(f"Tool validation failed for {tool_name}")
+                message = self._format_tool_validation_message(tool_name, exc)
+                return ToolMessage(
                     content=json.dumps(
                         {
                             "status": "invalid_input",
@@ -545,12 +534,11 @@ class ReplyAgent:
                         },
                         ensure_ascii=False,
                     ),
-                    name=tool_name,
-                    tool_call_id=tool_call.get("id", ""),
+                    tool_call_id=tool_call_id,
                 )
             except Exception as exc:
                 logger.warning(f"Tool execution failed for {tool_name}: {exc}")
-                tool_result = ToolMessage(
+                return ToolMessage(
                     content=json.dumps(
                         {
                             "status": "error",
@@ -558,17 +546,48 @@ class ReplyAgent:
                         },
                         ensure_ascii=False,
                     ),
-                    name=tool_name,
-                    tool_call_id=tool_call.get("id", ""),
+                    tool_call_id=tool_call_id,
                 )
-            tool_messages.append(tool_result)
 
-        final_messages = [*prompt_messages, first_response, *tool_messages]
-        final_response = await asyncio.wait_for(
-            llm_with_tools.ainvoke(final_messages),
+        return handle_tool_errors
+
+    def _extract_agent_reply(self, agent_result) -> str:
+        messages = []
+        if isinstance(agent_result, dict):
+            messages = list(agent_result.get("messages", []) or [])
+        elif isinstance(agent_result, list):
+            messages = list(agent_result)
+
+        for message in reversed(messages):
+            if isinstance(message, AIMessage):
+                reply = self._coerce_text(getattr(message, "content", ""))
+                if reply:
+                    return reply
+        return ""
+
+    async def _invoke_with_tools(self, prompt_messages: List[BaseMessage], sender_user_name: Optional[str]):
+        tools, _ = self._build_tool_runtime()
+        if not tools:
+            return None
+
+        system_prompt = None
+        agent_messages: List[BaseMessage] = prompt_messages
+        if prompt_messages and getattr(prompt_messages[0], "type", "") == "system":
+            system_prompt = self._coerce_text(getattr(prompt_messages[0], "content", ""))
+            agent_messages = prompt_messages[1:]
+
+        agent_runtime = create_agent(
+            self.llm,
+            tools=tools,
+            system_prompt=system_prompt,
+            middleware=[self._build_tool_error_middleware()],
+        )
+
+        agent_result = await asyncio.wait_for(
+            agent_runtime.ainvoke({"messages": agent_messages}),
             timeout=self.timeout_seconds,
         )
-        reply = self._coerce_text(getattr(final_response, "content", ""))
+        reply = self._extract_agent_reply(agent_result)
         return reply or self._fallback_reply(sender_user_name)
 
     def _coerce_text(self, content):

@@ -21,6 +21,7 @@ dependencies = [
     "requests",
     "typing_extensions",
     "websockets",
+    "langchain>=0.3.28",
 ]
 
 [tool.setuptools]

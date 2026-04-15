@@ -39,6 +39,24 @@ class ToolCallingLLM:
         return AIMessage(content=self.final_reply)
 
 
+class MultiStepToolCallingLLM:
+    def __init__(self, responses):
+        self.responses = responses
+        self.bound_tools = None
+        self.bind_kwargs = None
+        self.invocations = []
+
+    def bind_tools(self, tools, **kwargs):
+        self.bound_tools = {tool.name: tool for tool in tools}
+        self.bind_kwargs = kwargs
+        return self
+
+    async def ainvoke(self, messages):
+        self.invocations.append(messages)
+        index = len(self.invocations) - 1
+        return self.responses[index]
+
+
 def test_reply_agent_builds_prompt_from_history_and_current_message():
     llm = RecordingLLM("可以，我帮你确认一下。")
     agent = ReplyAgent(llm=llm)
@@ -518,7 +536,6 @@ def test_reply_agent_uses_room_query_tool_via_langchain_function_call():
     assert llm.bound_tools is not None
     assert "query_hotels" in llm.bound_tools
     assert "query_room_prices" in llm.bound_tools
-    assert llm.bind_kwargs == {"parallel_tool_calls": False}
     assert hotel_repository.room_calls == [("凯悦", "2026-04-17", "2026-04-18", True)]
     assert len(llm.invocations) == 2
     assert "当前日期" in llm.invocations[0][0].content
@@ -529,6 +546,88 @@ def test_reply_agent_uses_room_query_tool_via_langchain_function_call():
     assert "适合偏好海景的情侣入住" in tool_messages[0].content
     assert '"total_price": 580.0' in tool_messages[0].content
     assert '"nightly_prices": [580.0]' in tool_messages[0].content
+
+
+def test_reply_agent_can_chain_hotel_and_room_tools_in_one_run():
+    hotel_repository = RecordingHotelRepository(
+        [
+            HotelRecord(
+                id=1,
+                brand="hyatt",
+                hotel_code="syxrs",
+                name="三亚天丽湾凯悦酒店",
+                entry_url="https://example.com/1",
+                enabled=True,
+                config_json={},
+            ),
+        ]
+    )
+    hotel_repository.rooms = [
+        RoomPriceRecord(
+            hotel_id=1,
+            hotel_name="三亚天丽湾凯悦酒店",
+            room_code="KING",
+            room_name="园景房（1张大床）",
+            price=4514.0,
+            currency="CNY",
+            description="适合预算优先的入住需求",
+            snapshot_id=103,
+            fetched_at="2026-04-11T13:35:19+00:00",
+            night_count=4,
+            nightly_prices=[1188.0, 1188.0, 1188.0, 950.0],
+        )
+    ]
+    llm = MultiStepToolCallingLLM(
+        responses=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "query_hotels",
+                        "args": {},
+                        "id": "call_hotel_chain",
+                        "type": "tool_call",
+                    }
+                ],
+            ),
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "query_room_prices",
+                        "args": {
+                            "hotel_name": "三亚天丽湾凯悦酒店",
+                            "checkin_date": "2026-05-01",
+                            "checkout_date": "2026-05-05",
+                        },
+                        "id": "call_room_chain",
+                        "type": "tool_call",
+                    }
+                ],
+            ),
+            AIMessage(content="三亚天丽湾凯悦酒店 5月1日入住、5月5日退房有园景房，总价4514元。"),
+        ]
+    )
+    agent = ReplyAgent(llm=llm, hotel_repository=hotel_repository)
+
+    reply = asyncio.run(
+        agent.generate_reply(
+            cid="cid-1",
+            sender_user_id="user-1",
+            current_message="你们有哪些酒店，五月一号入住，5号退房",
+            history=[],
+            sender_user_name="小王",
+        )
+    )
+
+    assert reply == "三亚天丽湾凯悦酒店 5月1日入住、5月5日退房有园景房，总价4514元。"
+    assert hotel_repository.calls == [(True, None)]
+    assert hotel_repository.room_calls == [("三亚天丽湾凯悦酒店", "2026-05-01", "2026-05-05", True)]
+    assert len(llm.invocations) == 3
+    second_tool_messages = [message for message in llm.invocations[2] if isinstance(message, ToolMessage)]
+    assert len(second_tool_messages) == 2
+    assert "三亚天丽湾凯悦酒店" in second_tool_messages[0].content
+    assert '"total_price": 4514.0' in second_tool_messages[1].content
 
 
 def test_reply_agent_uses_hotel_catalog_tool_via_langchain_function_call():
