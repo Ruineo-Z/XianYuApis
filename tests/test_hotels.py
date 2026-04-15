@@ -373,3 +373,30 @@ def test_hotel_repository_rejects_empty_stay_ranges():
             checkin_date="2026-04-15",
             checkout_date="2026-04-15",
         )
+
+
+def test_hotel_repository_rejects_malformed_stay_dates():
+    repo = HotelRepository(
+        FakeMultiTableSupabaseClient(
+            {
+                "hotels": [
+                    {
+                        "id": 3,
+                        "brand": "hyatt",
+                        "hotel_code": "syxrs",
+                        "name": "三亚天丽湾凯悦酒店",
+                        "entry_url": "https://example.com/1",
+                        "enabled": True,
+                        "config_json": {},
+                    }
+                ]
+            }
+        )
+    )
+
+    with pytest.raises(InvalidRoomQueryError, match="YYYY-MM-DD"):
+        repo.list_room_prices(
+            hotel_name="凯悦",
+            checkin_date="2026/04/15",
+            checkout_date="2026-04-16",
+        )

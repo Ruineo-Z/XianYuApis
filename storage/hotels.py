@@ -209,8 +209,11 @@ class HotelRepository:
         return results
 
     def _validate_stay_range(self, checkin_date: str, checkout_date: str) -> None:
-        checkin = date.fromisoformat(checkin_date)
-        checkout = date.fromisoformat(checkout_date)
+        try:
+            checkin = date.fromisoformat(checkin_date)
+            checkout = date.fromisoformat(checkout_date)
+        except ValueError as exc:
+            raise InvalidRoomQueryError("日期必须使用 YYYY-MM-DD 格式。") from exc
         if checkout <= checkin:
             raise InvalidRoomQueryError("离店日期必须晚于入住日期。")
 
