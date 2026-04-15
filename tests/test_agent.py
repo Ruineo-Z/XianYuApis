@@ -212,6 +212,18 @@ class FailingHotelRepository:
         raise self.error
 
 
+class RoomValidationErrorHotelRepository(RecordingHotelRepository):
+    def list_room_prices(
+        self,
+        hotel_name=None,
+        checkin_date=None,
+        checkout_date=None,
+        enabled_only=True,
+    ):
+        self.room_calls.append((hotel_name, checkin_date, checkout_date, enabled_only))
+        raise ValueError("离店日期必须晚于入住日期。")
+
+
 def test_reply_agent_uses_hotel_tool_for_catalog_questions():
     hotel_repository = RecordingHotelRepository(
         [
@@ -669,3 +681,40 @@ def test_reply_agent_rejects_malformed_room_query_dates_before_repository_call()
     tool_messages = [message for message in llm.invocations[1] if isinstance(message, ToolMessage)]
     assert len(tool_messages) == 1
     assert "YYYY-MM-DD" in tool_messages[0].content
+
+
+def test_reply_agent_translates_repository_value_error_to_tool_invalid_input():
+    hotel_repository = RoomValidationErrorHotelRepository([])
+    llm = ToolCallingLLM(
+        tool_calls=[
+            {
+                "name": "query_room_prices",
+                "args": {
+                    "hotel_name": "凯悦",
+                    "checkin_date": "2026-04-17",
+                    "checkout_date": "2026-04-18",
+                },
+                "id": "call_room_repo_validation",
+                "type": "tool_call",
+            }
+        ],
+        final_reply="请确认入住和离店日期。",
+    )
+    agent = ReplyAgent(llm=llm, hotel_repository=hotel_repository)
+
+    reply = asyncio.run(
+        agent.generate_reply(
+            cid="cid-1",
+            sender_user_id="user-1",
+            current_message="我想查房型",
+            history=[],
+            sender_user_name="小王",
+        )
+    )
+
+    assert reply == "请确认入住和离店日期。"
+    assert hotel_repository.room_calls == [("凯悦", "2026-04-17", "2026-04-18", True)]
+    tool_messages = [message for message in llm.invocations[1] if isinstance(message, ToolMessage)]
+    assert len(tool_messages) == 1
+    assert '"status": "invalid_input"' in tool_messages[0].content
+    assert "离店日期必须晚于入住日期" in tool_messages[0].content

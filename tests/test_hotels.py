@@ -1,4 +1,5 @@
 from storage.hotels import HotelRepository, RoomPriceRecord
+import pytest
 
 
 class FakeResult:
@@ -345,3 +346,30 @@ def test_hotel_repository_aggregates_multi_night_room_prices_from_single_night_s
             nightly_prices=[504.0, 520.0],
         ),
     ]
+
+
+def test_hotel_repository_rejects_empty_stay_ranges():
+    repo = HotelRepository(
+        FakeMultiTableSupabaseClient(
+            {
+                "hotels": [
+                    {
+                        "id": 3,
+                        "brand": "hyatt",
+                        "hotel_code": "syxrs",
+                        "name": "三亚天丽湾凯悦酒店",
+                        "entry_url": "https://example.com/1",
+                        "enabled": True,
+                        "config_json": {},
+                    }
+                ]
+            }
+        )
+    )
+
+    with pytest.raises(ValueError, match="离店日期必须晚于入住日期"):
+        repo.list_room_prices(
+            hotel_name="凯悦",
+            checkin_date="2026-04-15",
+            checkout_date="2026-04-15",
+        )

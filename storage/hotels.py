@@ -109,6 +109,7 @@ class HotelRepository:
         checkout_date: str,
         enabled_only: bool = True,
     ) -> List[RoomPriceRecord]:
+        self._validate_stay_range(checkin_date, checkout_date)
         hotels = self.find_hotels(hotel_name=hotel_name, enabled_only=enabled_only)
         if not hotels:
             return []
@@ -202,6 +203,12 @@ class HotelRepository:
 
         results.sort(key=lambda room: (room.hotel_id, room.price, room.room_name))
         return results
+
+    def _validate_stay_range(self, checkin_date: str, checkout_date: str) -> None:
+        checkin = date.fromisoformat(checkin_date)
+        checkout = date.fromisoformat(checkout_date)
+        if checkout <= checkin:
+            raise ValueError("离店日期必须晚于入住日期。")
 
     def _iter_nightly_ranges(self, checkin_date: str, checkout_date: str) -> List[Tuple[str, str]]:
         start = date.fromisoformat(checkin_date)

@@ -406,6 +406,19 @@ class ReplyAgent:
                     checkin_date=checkin_date,
                     checkout_date=checkout_date,
                 )
+            except ValueError as exc:
+                logger.warning(
+                    "[tool:room_query] invalid_input "
+                    f"hotel_name={hotel_name!r}, checkin_date={checkin_date}, "
+                    f"checkout_date={checkout_date}, error={exc}"
+                )
+                return {
+                    "status": "invalid_input",
+                    "message": str(exc),
+                    "hotel_name": hotel_name,
+                    "checkin_date": checkin_date,
+                    "checkout_date": checkout_date,
+                }
             except Exception as exc:
                 logger.warning(
                     "[tool:room_query] failed "
